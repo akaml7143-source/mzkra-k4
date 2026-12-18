@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun VaultApp() {
     val context = LocalContext.current
     val db = remember { VaultSecurity.database(context) }
@@ -161,6 +163,12 @@ class MainActivity : ComponentActivity() {
     var showAdd by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     val apps by dao.apps().collectAsState(initial = emptyList())
+    LaunchedEffect(Unit) {
+        if (withContext(Dispatchers.IO) { dao.allApps().isEmpty() }) {
+            listOf("واتساب","تيليجرام","إنستغرام","فيسبوك","سناب شات","تيك توك","إكس","جيميل","يوتيوب","لينكدإن")
+                .forEach { dao.addApp(AppEntry(title = it)) }
+        }
+    }
     val bg = Paper
     BackHandler(selected != null) { selected = null }
     if (!unlocked) {
@@ -218,6 +226,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun AccountTable(app: AppEntry, dao: VaultDao, back: ()->Unit) {
     val rows by dao.accounts(app.id).collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -245,16 +254,17 @@ class MainActivity : ComponentActivity() {
     var phone by remember(row.id) { mutableStateOf(row.phone) }
     var note by remember(row.id) { mutableStateOf(row.note) }
     var visible by remember { mutableStateOf(false) }
+    val stableId = remember(row.id, isLast) { if (row.id == 0L) System.currentTimeMillis() else row.id }
     val ctx = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(name, { name = it; onSave(row.copy(name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true)
-            OutlinedTextField(email, { email = it; onSave(row.copy(name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { val clip = android.content.ClipData.newPlainText("email", email); (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(password, { password = it; onSave(row.copy(name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.weight(1f).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("password", password)) }) { Icon(Icons.Default.ContentCopy, null) } } })
+            OutlinedTextField(name, { name = it; onSave(row.copy(id = stableId, name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true)
+            OutlinedTextField(email, { email = it; onSave(row.copy(id = stableId, name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { val clip = android.content.ClipData.newPlainText("email", email); (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(password, { password = it; onSave(row.copy(id = stableId, name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.weight(1f).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("password", password)) }) { Icon(Icons.Default.ContentCopy, null) } } })
         }
         Row {
-            OutlinedTextField(phone, { phone = it; onSave(row.copy(name = name, email = email, password = password, phone = it, note = note)) }, Modifier.weight(1f), label = { Text("رقم الهاتف") }, singleLine = true)
-            OutlinedTextField(note, { note = it; onSave(row.copy(name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.weight(1f).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true)
+            OutlinedTextField(phone, { phone = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = it, note = note)) }, Modifier.weight(1f), label = { Text("رقم الهاتف") }, singleLine = true)
+            OutlinedTextField(note, { note = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.weight(1f).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true)
         }
         Divider(color = Line, thickness = 1.dp)
     }
