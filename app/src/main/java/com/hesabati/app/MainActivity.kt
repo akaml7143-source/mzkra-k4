@@ -1,0 +1,286 @@
+package com.hesabati.app
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.room.*
+import net.sqlcipher.database.SupportFactory
+import net.sqlcipher.database.SQLiteDatabase
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Ink = androidx.compose.ui.graphics.Color(0xFF000000)
+private val Paper = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
+private val Line = androidx.compose.ui.graphics.Color(0xFFE6E6E6)
+
+@Entity(tableName = "account_apps")
+data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val locked: Boolean = false, val custom: Boolean = false)
+@Entity(tableName = "accounts", indices = [Index("appId")])
+data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val appId: Long, val name: String = "", val email: String = "", val password: String = "", val phone: String = "", val note: String = "")
+@Dao interface VaultDao {
+    @Query("SELECT * FROM account_apps ORDER BY id") fun apps(): kotlinx.coroutines.flow.Flow<List<AppEntry>>
+    @Query("SELECT * FROM accounts WHERE appId=:appId ORDER BY id") fun accounts(appId: Long): kotlinx.coroutines.flow.Flow<List<AccountEntry>>
+    @Query("SELECT * FROM accounts WHERE name LIKE '%' || :q || '%' OR email LIKE '%' || :q || '%' OR phone LIKE '%' || :q || '%'") suspend fun search(q: String): List<AccountEntry>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun addApp(a: AppEntry): Long
+    @Update suspend fun updateApp(a: AppEntry)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(a: AccountEntry): Long
+    @Delete suspend fun deleteApp(a: AppEntry)
+    @Query("DELETE FROM accounts WHERE appId=:id") suspend fun deleteAccounts(id: Long)
+    @Query("SELECT * FROM account_apps ORDER BY id") suspend fun allApps(): List<AppEntry>
+    @Query("SELECT * FROM accounts ORDER BY id") suspend fun allAccounts(): List<AccountEntry>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreApps(items: List<AppEntry>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreAccounts(items: List<AccountEntry>)
+}
+@Database(entities = [AppEntry::class, AccountEntry::class], version = 1, exportSchema = false)
+abstract class VaultDb : RoomDatabase() { abstract fun dao(): VaultDao }
+
+private object VaultSecurity {
+    private const val PREF = "vault_settings"
+    private const val KEY_ALIAS = "hesabati_db_key_v1"
+    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    fun hasPin(c: Context) = prefs(c).contains("pin_hash")
+    private fun hash(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 180_000, 256)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+    fun setPin(c: Context, pin: String) {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        prefs(c).edit().putString("pin_salt", b64(salt)).putString("pin_hash", b64(hash(pin, salt))).apply()
+    }
+    fun verify(c: Context, pin: String): Boolean = try {
+        val p = prefs(c); val salt = un64(p.getString("pin_salt", "")!!)
+        java.security.MessageDigest.isEqual(hash(pin, salt), un64(p.getString("pin_hash", "")!!))
+    } catch (_: Exception) { false }
+    fun biometric(c: Context) = prefs(c).getBoolean("biometric", false)
+    fun setBiometric(c: Context, v: Boolean) { prefs(c).edit().putBoolean("biometric", v).apply() }
+    fun secureScreen(c: Context) = prefs(c).getBoolean("secure", true)
+    fun setSecureScreen(c: Context, v: Boolean) { prefs(c).edit().putBoolean("secure", v).apply() }
+    private fun masterKey(): SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = javax.crypto.KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        return gen.generateKey()
+    }
+    private fun dbPassphrase(c: Context): ByteArray {
+        val p = prefs(c); val encoded = p.getString("db_pass_enc", null)
+        if (encoded == null) {
+            val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+            p.edit().putString("db_iv", b64(cipher.iv)).putString("db_pass_enc", b64(cipher.doFinal(raw))).apply()
+            return raw
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(128, un64(p.getString("db_iv", "")!!)))
+        return cipher.doFinal(un64(encoded))
+    }
+    fun database(c: Context): VaultDb {
+        SQLiteDatabase.loadLibs(c)
+        val factory = SupportFactory(SQLiteDatabase.getBytes(dbPassphrase(c)))
+        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).build()
+    }
+    fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
+        val key = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key)
+        return "HESABATI1".toByteArray() + salt + cipher.iv + cipher.doFinal(plain)
+    }
+    fun decryptBackup(pin: String, bytes: ByteArray): ByteArray {
+        require(bytes.size > 37 && String(bytes.copyOfRange(0,9)) == "HESABATI1") { "ملف النسخة غير صالح" }
+        val salt = bytes.copyOfRange(9,25); val iv = bytes.copyOfRange(25,37)
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
+        val key = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return cipher.doFinal(bytes.copyOfRange(37, bytes.size))
+    }
+    fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+    fun un64(s: String) = Base64.decode(s, Base64.NO_WRAP)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("vault_settings", MODE_PRIVATE)
+        window.setFlags(if (prefs.getBoolean("secure", true)) WindowManager.LayoutParams.FLAG_SECURE else 0, WindowManager.LayoutParams.FLAG_SECURE)
+        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Ink, onPrimary = Paper, background = Paper, surface = Paper, onSurface = Ink)) { VaultApp() } }
+    }
+}
+
+@Composable fun VaultApp() {
+    val context = LocalContext.current
+    val db = remember { VaultSecurity.database(context) }
+    val dao = remember { db.dao() }
+    val scope = rememberCoroutineScope()
+    var unlocked by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
+    var setup by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
+    var selected by remember { mutableStateOf<AppEntry?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    val apps by dao.apps().collectAsState(initial = emptyList())
+    val bg = Paper
+    BackHandler(selected != null) { selected = null }
+    if (!unlocked) {
+        PinScreen(setup, pin, { pin = it }, message, { message = it }, {
+            if (setup) { if (pin.length >= 6) { VaultSecurity.setPin(context, pin); setup = false; unlocked = true; pin = "" } else message = "اجعل الرمز 6 أرقام على الأقل" }
+            else if (VaultSecurity.verify(context, pin)) { unlocked = true; pin = ""; message = "" } else { pin = ""; message = "الرمز غير صحيح" }
+        }, {
+            val manager = BiometricManager.from(context)
+            if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
+                val executor = ContextCompat.getMainExecutor(context)
+                BiometricPrompt(context as ComponentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocked = true }
+                }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("فتح حساباتي").setSubtitle("التحقق من الهوية").setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL).build())
+            }
+        })
+    } else if (selected != null) {
+        AccountTable(selected!!, dao) { selected = null }
+    } else {
+        Scaffold(topBar = { TopAppBar(title = { Text("حساباتي", color = Ink) }, actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Ink) } }) }, floatingActionButton = { FloatingActionButton(onClick = { newName = ""; showAdd = true }, containerColor = Ink, contentColor = Paper) { Icon(Icons.Default.Add, null) } }) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث شامل بالاسم أو الإيميل أو الهاتف") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+                Spacer(Modifier.height(14.dp))
+                if (query.isNotBlank()) {
+                    var results by remember { mutableStateOf(emptyList<AccountEntry>()) }
+                    LaunchedEffect(query) { results = withContext(Dispatchers.IO) { dao.search(query) } }
+                    LazyColumn { items(results) { a -> ListItem(headlineContent = { Text(a.name.ifBlank { a.phone }) }, supportingContent = { Text(a.email) }) } }
+                } else {
+                    LazyVerticalGrid(GridCells.Adaptive(104.dp), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(4.dp)) {
+                        items(apps) { app ->
+                            Card(onClick = { if (app.locked) message = "هذا القسم مقفل؛ افتح القفل أولاً من إعداداته" else selected = app }, colors = CardDefaults.cardColors(containerColor = Paper), border = androidx.compose.foundation.BorderStroke(1.dp, Line), modifier = Modifier.padding(6.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(if (app.locked) Icons.Default.Lock else Icons.Default.Apps, null, modifier = Modifier.size(34.dp), tint = Ink)
+                                    Spacer(Modifier.height(8.dp)); Text(app.title, color = Ink)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (message.isNotBlank()) Text(message, color = Ink)
+            }
+        }
+        if (showAdd) AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("إضافة قسم") }, text = { OutlinedTextField(newName, { newName = it }, label = { Text("اسم التطبيق أو القسم") }) }, confirmButton = { TextButton(onClick = { if (newName.isNotBlank()) scope.launch { dao.addApp(AppEntry(title = newName.trim(), custom = true)) }; showAdd = false }) { Text("حفظ") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("إلغاء") } })
+        if (showSettings) SettingsDialog(context, dao, { showSettings = false }, { message = it })
+    }
+}
+
+@Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, setMessage: (String)->Unit, submit: ()->Unit, biometric: ()->Unit) {
+    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(Icons.Default.Lock, null, Modifier.size(54.dp), tint = Ink)
+        Spacer(Modifier.height(18.dp)); Text(if (setup) "إنشاء رمز الدخول" else "أدخل رمز الدخول", style = MaterialTheme.typography.headlineSmall, color = Ink)
+        OutlinedTextField(pin, { if (it.length <= 12 && it.all(Char::isDigit)) onPin(it) }, label = { Text("رمز PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation())
+        if (message.isNotBlank()) Text(message, color = Ink)
+        Button(onClick = submit, colors = ButtonDefaults.buttonColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) { Text(if (setup) "حفظ الرمز" else "فتح التطبيق") }
+        if (!setup) TextButton(onClick = biometric) { Icon(Icons.Default.Fingerprint, null); Text(" فتح بالبصمة") }
+    }
+}
+
+@Composable private fun AccountTable(app: AppEntry, dao: VaultDao, back: ()->Unit) {
+    val rows by dao.accounts(app.id).collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var shareText by remember { mutableStateOf("") }
+    Scaffold(topBar = { TopAppBar(title = { Text(app.title, color = Ink) }, navigationIcon = { IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, null, tint = Ink) } }, actions = { IconButton(onClick = { shareText = rows.joinToString("\n") { "الاسم: ${it.name}\nالإيميل: ${it.email}\nكلمة السر: ${it.password}\nالهاتف: ${it.phone}\nملاحظة: ${it.note}" } }) { Icon(Icons.Default.Share, null, tint = Ink) } }) }) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).padding(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("الاسم / الهاتف", color = Ink); Text("الإيميل", color = Ink); Text("كلمة السر", color = Ink) }
+            Divider(color = Line)
+            LazyColumn {
+                items(rows, key = { it.id }) { row -> AccountRow(row) { updated -> scope.launch(Dispatchers.IO) { dao.save(updated) } } }
+                item { AccountRow(AccountEntry(appId = app.id), isLast = true) { updated -> if (updated.name.isNotBlank() || updated.email.isNotBlank() || updated.password.isNotBlank() || updated.phone.isNotBlank() || updated.note.isNotBlank()) scope.launch(Dispatchers.IO) { dao.save(updated) } } }
+            }
+        }
+    }
+    if (shareText.isNotBlank()) {
+        val ctx = LocalContext.current
+        LaunchedEffect(shareText) { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shareText), "مشاركة الحسابات")); shareText = "" }
+    }
+}
+
+@Composable private fun AccountRow(row: AccountEntry, isLast: Boolean = false, onSave: (AccountEntry)->Unit) {
+    var name by remember(row.id) { mutableStateOf(row.name) }
+    var email by remember(row.id) { mutableStateOf(row.email) }
+    var password by remember(row.id) { mutableStateOf(row.password) }
+    var phone by remember(row.id) { mutableStateOf(row.phone) }
+    var note by remember(row.id) { mutableStateOf(row.note) }
+    var visible by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(name, { name = it; onSave(row.copy(name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true)
+            OutlinedTextField(email, { email = it; onSave(row.copy(name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { val clip = android.content.ClipData.newPlainText("email", email); (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(password, { password = it; onSave(row.copy(name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.weight(1f).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("password", password)) }) { Icon(Icons.Default.ContentCopy, null) } } })
+        }
+        Row {
+            OutlinedTextField(phone, { phone = it; onSave(row.copy(name = name, email = email, password = password, phone = it, note = note)) }, Modifier.weight(1f), label = { Text("رقم الهاتف") }, singleLine = true)
+            OutlinedTextField(note, { note = it; onSave(row.copy(name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.weight(1f).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true)
+        }
+        Divider(color = Line, thickness = 1.dp)
+    }
+}
+
+@Composable private fun SettingsDialog(context: Context, dao: VaultDao, close: ()->Unit, report: (String)->Unit) {
+    var bio by remember { mutableStateOf(VaultSecurity.biometric(context)) }
+    var secure by remember { mutableStateOf(VaultSecurity.secureScreen(context)) }
+    var pin by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) scope.launch { try {
+            val obj = JSONObject(); obj.put("apps", JSONArray().apply { dao.allApps().forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("locked",it.locked).put("custom",it.custom)) } })
+            obj.put("accounts", JSONArray().apply { dao.allAccounts().forEach { put(JSONObject().put("id",it.id).put("appId",it.appId).put("name",it.name).put("email",it.email).put("password",it.password).put("phone",it.phone).put("note",it.note)) } })
+            val encrypted = VaultSecurity.encryptBackup(pin, obj.toString().toByteArray())
+            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(encrypted) } }
+            report("تم إنشاء النسخة الاحتياطية المشفرة")
+        } catch (e: Exception) { report("تعذر إنشاء النسخة: ${e.message}") } }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("الإعدادات") }, text = {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("السماح بالبصمة", Modifier.weight(1f)); Switch(bio, { bio = it; VaultSecurity.setBiometric(context,it) }) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("منع تصوير الشاشة", Modifier.weight(1f)); Switch(secure, { secure = it; VaultSecurity.setSecureScreen(context,it); (context as? ComponentActivity)?.window?.let { w -> if(it) w.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) } }) }
+            OutlinedTextField(pin, { pin = it }, label = { Text("رمز PIN لتشفير النسخة") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            Button(onClick = { if (pin.length >= 6) launcher.launch("hesabati-backup.hsb") else report("أدخل رمزاً من 6 أرقام على الأقل") }) { Text("تصدير نسخة احتياطية مشفرة") }
+            Text("احتفظ برمز النسخة؛ لا يمكن استعادتها بدونه.")
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text("إغلاق") } })
+}
