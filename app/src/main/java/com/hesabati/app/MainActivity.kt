@@ -196,6 +196,7 @@ class MainActivity : FragmentActivity() {
     var showAdd by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var appPinTarget by remember { mutableStateOf<AppEntry?>(null) }
+    var appDeleteTarget by remember { mutableStateOf<AppEntry?>(null) }
     var appPinText by remember { mutableStateOf("") }
     var appPinMessage by remember { mutableStateOf("") }
 
@@ -344,6 +345,12 @@ class MainActivity : FragmentActivity() {
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
+                                        IconButton(
+                                            onClick = { appDeleteTarget = app },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "حذف القسم", tint = Ink, modifier = Modifier.size(17.dp))
+                                        }
                                     }
                                     Icon(
                                         appIcon(app.title, app.locked),
@@ -435,6 +442,26 @@ class MainActivity : FragmentActivity() {
                         TextButton(onClick = { appPinTarget = null }) { Text("إلغاء") }
                     }
                 }
+            )
+        }
+
+        val deleteTarget = appDeleteTarget
+        if (deleteTarget != null) {
+            AlertDialog(
+                onDismissRequest = { appDeleteTarget = null },
+                title = { Text("حذف القسم") },
+                text = { Text("سيتم حذف قسم «${deleteTarget.title}» وجميع الحسابات والملاحظات المحفوظة بداخله. لا يمكن التراجع عن هذه العملية.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            dao.deleteAccounts(deleteTarget.id)
+                            dao.deleteApp(deleteTarget)
+                        }
+                        appDeleteTarget = null
+                        message = "تم حذف القسم"
+                    }) { Text("حذف") }
+                },
+                dismissButton = { TextButton(onClick = { appDeleteTarget = null }) { Text("إلغاء") } }
             )
         }
     }
