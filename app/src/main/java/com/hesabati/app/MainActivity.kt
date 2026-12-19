@@ -164,12 +164,23 @@ private object VaultSecurity {
     fun un64(s: String) = Base64.decode(s, Base64.NO_WRAP)
 }
 
-private object AppLockSignal { val requested = mutableStateOf(false) }
+private object AppLockSignal {
+    val requested = mutableStateOf(false)
+    var skipNextStop: Boolean = false
+}
 
 class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
-        if (VaultSecurity.hasPin(this)) AppLockSignal.requested.value = true
+        if (VaultSecurity.hasPin(this)) {
+            if (AppLockSignal.skipNextStop) AppLockSignal.skipNextStop = false
+            else AppLockSignal.requested.value = true
+        }
+    }
+    override fun onResume() {
+        super.onResume()
+        // Prevent a stale exemption when an external activity did not pause this activity.
+        AppLockSignal.skipNextStop = false
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -243,6 +254,7 @@ class MainActivity : FragmentActivity() {
             biometric = {
                 val manager = BiometricManager.from(context)
                 if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    AppLockSignal.skipNextStop = true
                     val executor = ContextCompat.getMainExecutor(context)
                     BiometricPrompt(context as FragmentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -434,6 +446,7 @@ class MainActivity : FragmentActivity() {
                                 TextButton(onClick = {
                                     val manager = BiometricManager.from(context)
                                     if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS) {
+                                        AppLockSignal.skipNextStop = true
                                         BiometricPrompt(context as FragmentActivity, ContextCompat.getMainExecutor(context), object : BiometricPrompt.AuthenticationCallback() {
                                             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                                                 selected = target
@@ -620,6 +633,7 @@ class MainActivity : FragmentActivity() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                AppLockSignal.skipNextStop = true
                 context.startActivity(Intent.createChooser(send, "مشاركة النسخة الاحتياطية"))
             } catch (e: Exception) {
                 report("تعذر إنشاء النسخة: ${e.message ?: "خطأ غير معروف"}")
@@ -740,15 +754,19 @@ class MainActivity : FragmentActivity() {
                 )
                 Button(
                     onClick = {
-                        if (backupPin.length >= 6 && VaultSecurity.verify(context, backupPin)) exportLauncher.launch("hesabati-backup.hsb")
-                        else report("أدخل رمز التطبيق الحالي الصحيح لتصدير النسخة")
+                        if (backupPin.length >= 6 && VaultSecurity.verify(context, backupPin)) {
+                            AppLockSignal.skipNextStop = true
+                            exportLauncher.launch("hesabati-backup.hsb")
+                        } else report("أدخل رمز التطبيق الحالي الصحيح لتصدير النسخة")
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Ink)
                 ) { Text("إنشاء نسخة مشفرة ومشاركتها") }
                 OutlinedButton(
                     onClick = {
-                        if (backupPin.length >= 6) restoreLauncher.launch(arrayOf("*/*"))
-                        else report("أدخل رمز النسخة الاحتياطية أولاً")
+                        if (backupPin.length >= 6) {
+                            AppLockSignal.skipNextStop = true
+                            restoreLauncher.launch(arrayOf("*/*"))
+                        } else report("أدخل رمز النسخة الاحتياطية أولاً")
                     }
                 ) { Text("استعادة نسخة احتياطية") }
                 Text("ملف النسخة مشفر. يلزم إدخال الرمز نفسه الذي استُخدم عند إنشائه.", color = Ink, style = MaterialTheme.typography.bodySmall)
