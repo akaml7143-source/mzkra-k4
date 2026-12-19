@@ -23,11 +23,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.room.withTransaction
 import net.sqlcipher.database.SupportFactory
 import net.sqlcipher.database.SQLiteDatabase
 import java.security.SecureRandom
@@ -54,7 +59,7 @@ private val Paper = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
 private val Line = androidx.compose.ui.graphics.Color(0xFFE6E6E6)
 
 @Entity(tableName = "account_apps")
-data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val locked: Boolean = false, val custom: Boolean = false)
+data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val locked: Boolean = false, val custom: Boolean = false, val pinSalt: String? = null, val pinHash: String? = null)
 @Entity(tableName = "accounts", indices = [Index("appId")])
 data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val appId: Long, val name: String = "", val email: String = "", val password: String = "", val phone: String = "", val note: String = "")
 @Dao interface VaultDao {
@@ -66,12 +71,20 @@ data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val a
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(a: AccountEntry): Long
     @Delete suspend fun deleteApp(a: AppEntry)
     @Query("DELETE FROM accounts WHERE appId=:id") suspend fun deleteAccounts(id: Long)
+    @Query("DELETE FROM accounts") suspend fun clearAccounts()
+    @Query("DELETE FROM account_apps") suspend fun clearApps()
     @Query("SELECT * FROM account_apps ORDER BY id") suspend fun allApps(): List<AppEntry>
     @Query("SELECT * FROM accounts ORDER BY id") suspend fun allAccounts(): List<AccountEntry>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreApps(items: List<AppEntry>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreAccounts(items: List<AccountEntry>)
 }
-@Database(entities = [AppEntry::class, AccountEntry::class], version = 1, exportSchema = false)
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE account_apps ADD COLUMN pinSalt TEXT")
+        db.execSQL("ALTER TABLE account_apps ADD COLUMN pinHash TEXT")
+    }
+}
+@Database(entities = [AppEntry::class, AccountEntry::class], version = 2, exportSchema = false)
 abstract class VaultDb : RoomDatabase() { abstract fun dao(): VaultDao }
 
 private object VaultSecurity {
@@ -83,6 +96,14 @@ private object VaultSecurity {
         val spec = PBEKeySpec(pin.toCharArray(), salt, 180_000, 256)
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
     }
+    fun createPinVerifier(pin: String): Pair<String, String> {
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        return b64(salt) to b64(hash(pin, salt))
+    }
+    fun verifyPin(pin: String, saltText: String?, hashText: String?): Boolean = try {
+        if (saltText == null || hashText == null) false else
+            java.security.MessageDigest.isEqual(hash(pin, un64(saltText)), un64(hashText))
+    } catch (_: Exception) { false }
     fun setPin(c: Context, pin: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         prefs(c).edit().putString("pin_salt", b64(salt)).putString("pin_hash", b64(hash(pin, salt))).apply()
@@ -117,7 +138,7 @@ private object VaultSecurity {
     fun database(c: Context): VaultDb {
         SQLiteDatabase.loadLibs(c)
         val factory = SupportFactory(SQLiteDatabase.getBytes(dbPassphrase(c)))
-        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).build()
+        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2).build()
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -143,7 +164,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("vault_settings", MODE_PRIVATE)
         window.setFlags(if (prefs.getBoolean("secure", true)) WindowManager.LayoutParams.FLAG_SECURE else 0, WindowManager.LayoutParams.FLAG_SECURE)
-        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Ink, onPrimary = Paper, background = Paper, surface = Paper, onSurface = Ink)) { VaultApp() } }
+        setContent { CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) { MaterialTheme(colorScheme = lightColorScheme(primary = Ink, onPrimary = Paper, background = Paper, surface = Paper, onSurface = Ink)) { VaultApp() } } }
     }
 }
 
@@ -153,7 +174,7 @@ class MainActivity : ComponentActivity() {
     val db = remember { VaultSecurity.database(context) }
     val dao = remember { db.dao() }
     val scope = rememberCoroutineScope()
-    var unlocked by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
+    var unlocked by remember { mutableStateOf(VaultSecurity.hasPin(context)) }
     var setup by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
     var selected by remember { mutableStateOf<AppEntry?>(null) }
     var pin by remember { mutableStateOf("") }
@@ -162,6 +183,9 @@ class MainActivity : ComponentActivity() {
     var showSettings by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var appPinTarget by remember { mutableStateOf<AppEntry?>(null) }
+    var appPinText by remember { mutableStateOf("") }
+    var appPinMessage by remember { mutableStateOf("") }
     val apps by dao.apps().collectAsState(initial = emptyList())
     LaunchedEffect(Unit) {
         if (withContext(Dispatchers.IO) { dao.allApps().isEmpty() }) {
@@ -175,7 +199,7 @@ class MainActivity : ComponentActivity() {
         PinScreen(setup, pin, { pin = it }, message, { message = it }, {
             if (setup) { if (pin.length >= 6) { VaultSecurity.setPin(context, pin); setup = false; unlocked = true; pin = "" } else message = "اجعل الرمز 6 أرقام على الأقل" }
             else if (VaultSecurity.verify(context, pin)) { unlocked = true; pin = ""; message = "" } else { pin = ""; message = "الرمز غير صحيح" }
-        }, {
+        }, VaultSecurity.biometric(context), {
             val manager = BiometricManager.from(context)
             if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
                 val executor = ContextCompat.getMainExecutor(context)
@@ -215,14 +239,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, setMessage: (String)->Unit, submit: ()->Unit, biometric: ()->Unit) {
+@Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, setMessage: (String)->Unit, submit: ()->Unit, showBiometric: Boolean, biometric: ()->Unit) {
     Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Default.Lock, null, Modifier.size(54.dp), tint = Ink)
         Spacer(Modifier.height(18.dp)); Text(if (setup) "إنشاء رمز الدخول" else "أدخل رمز الدخول", style = MaterialTheme.typography.headlineSmall, color = Ink)
         OutlinedTextField(pin, { if (it.length <= 12 && it.all(Char::isDigit)) onPin(it) }, label = { Text("رمز PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation())
         if (message.isNotBlank()) Text(message, color = Ink)
         Button(onClick = submit, colors = ButtonDefaults.buttonColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) { Text(if (setup) "حفظ الرمز" else "فتح التطبيق") }
-        if (!setup) TextButton(onClick = biometric) { Icon(Icons.Default.Fingerprint, null); Text(" فتح بالبصمة") }
+        if (!setup && showBiometric) TextButton(onClick = biometric) { Icon(Icons.Default.Fingerprint, null); Text(" فتح بالبصمة") }
     }
 }
 
@@ -254,7 +278,7 @@ class MainActivity : ComponentActivity() {
     var phone by remember(row.id) { mutableStateOf(row.phone) }
     var note by remember(row.id) { mutableStateOf(row.note) }
     var visible by remember { mutableStateOf(false) }
-    val stableId = remember(row.id, isLast) { if (row.id == 0L) System.currentTimeMillis() else row.id }
+    val stableId = remember(row.id, isLast) { if (row.id == 0L) System.nanoTime().coerceAtLeast(1L) else row.id }
     val ctx = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
