@@ -197,7 +197,7 @@ class MainActivity : FragmentActivity() {
     val dao = remember { db.dao() }
     val scope = rememberCoroutineScope()
 
-    var unlocked by remember { mutableStateOf(VaultSecurity.hasPin(context)) }
+    var unlocked by remember { mutableStateOf(false) }
     var setup by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
     var selected by remember { mutableStateOf<AppEntry?>(null) }
     var pin by remember { mutableStateOf("") }
