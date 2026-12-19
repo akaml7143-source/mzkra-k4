@@ -9,6 +9,8 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -174,6 +176,7 @@ class MainActivity : ComponentActivity() {
     val db = remember { VaultSecurity.database(context) }
     val dao = remember { db.dao() }
     val scope = rememberCoroutineScope()
+
     var unlocked by remember { mutableStateOf(VaultSecurity.hasPin(context)) }
     var setup by remember { mutableStateOf(!VaultSecurity.hasPin(context)) }
     var selected by remember { mutableStateOf<AppEntry?>(null) }
@@ -186,56 +189,251 @@ class MainActivity : ComponentActivity() {
     var appPinTarget by remember { mutableStateOf<AppEntry?>(null) }
     var appPinText by remember { mutableStateOf("") }
     var appPinMessage by remember { mutableStateOf("") }
+
     val apps by dao.apps().collectAsState(initial = emptyList())
     LaunchedEffect(Unit) {
         if (withContext(Dispatchers.IO) { dao.allApps().isEmpty() }) {
-            listOf("واتساب","تيليجرام","إنستغرام","فيسبوك","سناب شات","تيك توك","إكس","جيميل","يوتيوب","لينكدإن")
+            listOf("واتساب", "تيليجرام", "إنستغرام", "فيسبوك", "سناب شات", "تيك توك", "إكس", "جيميل", "يوتيوب", "لينكدإن")
                 .forEach { dao.addApp(AppEntry(title = it)) }
         }
     }
-    val bg = Paper
+
     BackHandler(selected != null) { selected = null }
+
     if (!unlocked) {
-        PinScreen(setup, pin, { pin = it }, message, { message = it }, {
-            if (setup) { if (pin.length >= 6) { VaultSecurity.setPin(context, pin); setup = false; unlocked = true; pin = "" } else message = "اجعل الرمز 6 أرقام على الأقل" }
-            else if (VaultSecurity.verify(context, pin)) { unlocked = true; pin = ""; message = "" } else { pin = ""; message = "الرمز غير صحيح" }
-        }, VaultSecurity.biometric(context), {
-            val manager = BiometricManager.from(context)
-            if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
-                val executor = ContextCompat.getMainExecutor(context)
-                BiometricPrompt(context as ComponentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { unlocked = true }
-                }).authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("فتح حساباتي").setSubtitle("التحقق من الهوية").setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL).build())
+        PinScreen(
+            setup, pin, { pin = it }, message, { message = it },
+            submit = {
+                if (setup) {
+                    if (pin.length >= 6) {
+                        VaultSecurity.setPin(context, pin)
+                        setup = false
+                        unlocked = true
+                        pin = ""
+                        message = ""
+                    } else message = "اجعل الرمز 6 أرقام على الأقل"
+                } else if (VaultSecurity.verify(context, pin)) {
+                    unlocked = true
+                    pin = ""
+                    message = ""
+                } else {
+                    pin = ""
+                    message = "الرمز غير صحيح"
+                }
+            },
+            showBiometric = VaultSecurity.biometric(context),
+            biometric = {
+                val manager = BiometricManager.from(context)
+                if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    val executor = ContextCompat.getMainExecutor(context)
+                    BiometricPrompt(context as ComponentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            unlocked = true
+                            message = ""
+                        }
+                    }).authenticate(
+                        BiometricPrompt.PromptInfo.Builder()
+                            .setTitle("فتح حساباتي")
+                            .setSubtitle("التحقق من الهوية")
+                            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                            .build()
+                    )
+                } else message = "البصمة غير متاحة على هذا الجهاز"
             }
-        })
+        )
     } else if (selected != null) {
         AccountTable(selected!!, dao) { selected = null }
     } else {
-        Scaffold(topBar = { TopAppBar(title = { Text("حساباتي", color = Ink) }, actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Ink) } }) }, floatingActionButton = { FloatingActionButton(onClick = { newName = ""; showAdd = true }, containerColor = Ink, contentColor = Paper) { Icon(Icons.Default.Add, null) } }) { padding ->
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("حساباتي", color = Ink) },
+                    actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Ink) } }
+                )
+            },
+            floatingActionButton = {
+                FloatingActionButton(onClick = { newName = ""; showAdd = true }, containerColor = Ink, contentColor = Paper) {
+                    Icon(Icons.Default.Add, null)
+                }
+            }
+        ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("بحث شامل بالاسم أو الإيميل أو الهاتف") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+                OutlinedTextField(
+                    query, { query = it }, Modifier.fillMaxWidth(),
+                    label = { Text("بحث شامل بالاسم أو الإيميل أو الهاتف") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true
+                )
                 Spacer(Modifier.height(14.dp))
                 if (query.isNotBlank()) {
                     var results by remember { mutableStateOf(emptyList<AccountEntry>()) }
-                    LaunchedEffect(query) { results = withContext(Dispatchers.IO) { dao.search(query) } }
-                    LazyColumn { items(results) { a -> ListItem(headlineContent = { Text(a.name.ifBlank { a.phone }) }, supportingContent = { Text(a.email) }) } }
+                    LaunchedEffect(query) {
+                        results = withContext(Dispatchers.IO) { dao.search(query.trim()) }
+                    }
+                    LazyColumn {
+                        items(results, key = { it.id }) { account ->
+                            val owner = apps.firstOrNull { it.id == account.appId }
+                            Card(
+                                onClick = { if (owner != null) { if (owner.locked) { appPinTarget = owner; appPinText = ""; appPinMessage = "" } else selected = owner } },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                colors = CardDefaults.cardColors(containerColor = Paper),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Line)
+                            ) {
+                                ListItem(
+                                    headlineContent = { Text(account.name.ifBlank { account.phone }, color = Ink) },
+                                    supportingContent = { Text(listOfNotNull(owner?.title, account.email).joinToString(" • "), color = Ink) },
+                                    trailingContent = { Icon(Icons.Default.ChevronLeft, null, tint = Ink) }
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    LazyVerticalGrid(GridCells.Adaptive(104.dp), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(4.dp)) {
-                        items(apps) { app ->
-                            Card(onClick = { if (app.locked) message = "هذا القسم مقفل؛ افتح القفل أولاً من إعداداته" else selected = app }, colors = CardDefaults.cardColors(containerColor = Paper), border = androidx.compose.foundation.BorderStroke(1.dp, Line), modifier = Modifier.padding(6.dp)) {
-                                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(if (app.locked) Icons.Default.Lock else Icons.Default.Apps, null, modifier = Modifier.size(34.dp), tint = Ink)
-                                    Spacer(Modifier.height(8.dp)); Text(app.title, color = Ink)
+                    LazyVerticalGrid(
+                        GridCells.Adaptive(104.dp), modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(4.dp)
+                    ) {
+                        items(apps, key = { it.id }) { app ->
+                            Card(
+                                onClick = {
+                                    if (app.locked) {
+                                        appPinTarget = app
+                                        appPinText = ""
+                                        appPinMessage = ""
+                                    } else selected = app
+                                },
+                                colors = CardDefaults.cardColors(containerColor = Paper),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                                modifier = Modifier.padding(6.dp)
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        IconButton(
+                                            onClick = {
+                                                appPinTarget = app
+                                                appPinText = ""
+                                                appPinMessage = ""
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                if (app.locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                                contentDescription = "إعداد قفل القسم",
+                                                tint = Ink,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        appIcon(app.title, app.locked),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(34.dp),
+                                        tint = Ink
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(app.title, color = Ink)
                                 }
                             }
                         }
                     }
                 }
-                if (message.isNotBlank()) Text(message, color = Ink)
+                if (message.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, color = Ink)
+                }
             }
         }
-        if (showAdd) AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("إضافة قسم") }, text = { OutlinedTextField(newName, { newName = it }, label = { Text("اسم التطبيق أو القسم") }) }, confirmButton = { TextButton(onClick = { if (newName.isNotBlank()) scope.launch { dao.addApp(AppEntry(title = newName.trim(), custom = true)) }; showAdd = false }) { Text("حفظ") } }, dismissButton = { TextButton(onClick = { showAdd = false }) { Text("إلغاء") } })
-        if (showSettings) SettingsDialog(context, dao, { showSettings = false }, { message = it })
+
+        if (showAdd) {
+            AlertDialog(
+                onDismissRequest = { showAdd = false },
+                title = { Text("إضافة قسم") },
+                text = { OutlinedTextField(newName, { newName = it }, label = { Text("اسم التطبيق أو القسم") }, singleLine = true) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (newName.isNotBlank()) scope.launch { dao.addApp(AppEntry(title = newName.trim(), custom = true)) }
+                        showAdd = false
+                    }) { Text("حفظ") }
+                },
+                dismissButton = { TextButton(onClick = { showAdd = false }) { Text("إلغاء") } }
+            )
+        }
+
+        if (showSettings) {
+            SettingsDialog(context, db, dao, { showSettings = false }, { message = it })
+        }
+
+        val target = appPinTarget
+        if (target != null) {
+            AlertDialog(
+                onDismissRequest = { appPinTarget = null },
+                title = { Text(if (target.locked) "فتح قسم ${target.title}" else "قفل قسم ${target.title}") },
+                text = {
+                    Column {
+                        Text(if (target.locked) "أدخل رمز هذا القسم." else "أنشئ رمزاً خاصاً لهذا القسم (6 أرقام على الأقل).")
+                        OutlinedTextField(
+                            appPinText,
+                            { value -> if (value.length <= 12 && value.all(Char::isDigit)) { appPinText = value; appPinMessage = "" } },
+                            label = { Text("رمز القسم") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true
+                        )
+                        if (appPinMessage.isNotBlank()) Text(appPinMessage, color = Ink)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (target.locked) {
+                            if (VaultSecurity.verifyPin(appPinText, target.pinSalt, target.pinHash)) {
+                                selected = target
+                                appPinTarget = null
+                            } else appPinMessage = "الرمز غير صحيح"
+                        } else if (appPinText.length >= 6) {
+                            val verifier = VaultSecurity.createPinVerifier(appPinText)
+                            scope.launch(Dispatchers.IO) {
+                                dao.updateApp(target.copy(locked = true, pinSalt = verifier.first, pinHash = verifier.second))
+                            }
+                            appPinTarget = null
+                            message = "تم قفل قسم ${target.title}"
+                        } else appPinMessage = "الرمز يجب أن يتكون من 6 أرقام على الأقل"
+                    }) { Text(if (target.locked) "فتح القسم" else "تفعيل القفل") }
+                },
+                dismissButton = {
+                    Row {
+                        if (target.locked) {
+                            TextButton(onClick = {
+                                if (VaultSecurity.verifyPin(appPinText, target.pinSalt, target.pinHash)) {
+                                    val unlockedApp = target.copy(locked = false, pinSalt = null, pinHash = null)
+                                    scope.launch(Dispatchers.IO) { dao.updateApp(unlockedApp) }
+                                    selected = unlockedApp
+                                    appPinTarget = null
+                                } else appPinMessage = "الرمز غير صحيح"
+                            }) { Text("إزالة القفل") }
+                        }
+                        TextButton(onClick = { appPinTarget = null }) { Text("إلغاء") }
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable private fun appIcon(title: String, locked: Boolean): androidx.compose.ui.graphics.vector.ImageVector {
+    if (locked) return Icons.Default.Lock
+    return when (title.lowercase()) {
+        "واتساب" -> Icons.Default.Chat
+        "تيليجرام" -> Icons.Default.Send
+        "إنستغرام" -> Icons.Default.CameraAlt
+        "فيسبوك" -> Icons.Default.People
+        "سناب شات" -> Icons.Default.Camera
+        "تيك توك" -> Icons.Default.MusicNote
+        "إكس", "تويتر" -> Icons.Default.Tag
+        "جيميل" -> Icons.Default.Mail
+        "يوتيوب" -> Icons.Default.PlayCircle
+        "لينكدإن" -> Icons.Default.Work
+        else -> Icons.Default.Apps
     }
 }
 
@@ -294,27 +492,186 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun SettingsDialog(context: Context, dao: VaultDao, close: ()->Unit, report: (String)->Unit) {
+@Composable private fun SettingsDialog(context: Context, db: VaultDb, dao: VaultDao, close: ()->Unit, report: (String)->Unit) {
     var bio by remember { mutableStateOf(VaultSecurity.biometric(context)) }
     var secure by remember { mutableStateOf(VaultSecurity.secureScreen(context)) }
-    var pin by remember { mutableStateOf("") }
+    var backupPin by remember { mutableStateOf("") }
+    var currentPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) scope.launch { try {
-            val obj = JSONObject(); obj.put("apps", JSONArray().apply { dao.allApps().forEach { put(JSONObject().put("id",it.id).put("title",it.title).put("locked",it.locked).put("custom",it.custom)) } })
-            obj.put("accounts", JSONArray().apply { dao.allAccounts().forEach { put(JSONObject().put("id",it.id).put("appId",it.appId).put("name",it.name).put("email",it.email).put("password",it.password).put("phone",it.phone).put("note",it.note)) } })
-            val encrypted = VaultSecurity.encryptBackup(pin, obj.toString().toByteArray())
-            withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(encrypted) } }
-            report("تم إنشاء النسخة الاحتياطية المشفرة")
-        } catch (e: Exception) { report("تعذر إنشاء النسخة: ${e.message}") } }
-    }
-    AlertDialog(onDismissRequest = close, title = { Text("الإعدادات") }, text = {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) { Text("السماح بالبصمة", Modifier.weight(1f)); Switch(bio, { bio = it; VaultSecurity.setBiometric(context,it) }) }
-            Row(verticalAlignment = Alignment.CenterVertically) { Text("منع تصوير الشاشة", Modifier.weight(1f)); Switch(secure, { secure = it; VaultSecurity.setSecureScreen(context,it); (context as? ComponentActivity)?.window?.let { w -> if(it) w.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE) else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) } }) }
-            OutlinedTextField(pin, { pin = it }, label = { Text("رمز PIN لتشفير النسخة") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-            Button(onClick = { if (pin.length >= 6) launcher.launch("hesabati-backup.hsb") else report("أدخل رمزاً من 6 أرقام على الأقل") }) { Text("تصدير نسخة احتياطية مشفرة") }
-            Text("احتفظ برمز النسخة؛ لا يمكن استعادتها بدونه.")
+
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val allApps = withContext(Dispatchers.IO) { dao.allApps() }
+                val allAccounts = withContext(Dispatchers.IO) { dao.allAccounts() }
+                val obj = JSONObject()
+                obj.put("format", "hesabati-backup-v1")
+                obj.put("apps", JSONArray().apply {
+                    allApps.forEach { app ->
+                        put(JSONObject()
+                            .put("id", app.id).put("title", app.title)
+                            .put("locked", app.locked).put("custom", app.custom)
+                            .put("pinSalt", app.pinSalt ?: JSONObject.NULL)
+                            .put("pinHash", app.pinHash ?: JSONObject.NULL))
+                    }
+                })
+                obj.put("accounts", JSONArray().apply {
+                    allAccounts.forEach { account ->
+                        put(JSONObject()
+                            .put("id", account.id).put("appId", account.appId)
+                            .put("name", account.name).put("email", account.email)
+                            .put("password", account.password).put("phone", account.phone)
+                            .put("note", account.note))
+                    }
+                })
+                val encrypted = VaultSecurity.encryptBackup(backupPin, obj.toString().toByteArray(Charsets.UTF_8))
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر فتح ملف الحفظ")
+                    output.use { it.write(encrypted); it.flush() }
+                }
+                report("تم حفظ النسخة المشفرة. جارٍ فتح خيارات المشاركة.")
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, "مشاركة النسخة الاحتياطية"))
+            } catch (e: Exception) {
+                report("تعذر إنشاء النسخة: ${e.message ?: "خطأ غير معروف"}")
+            }
         }
-    }, confirmButton = { TextButton(onClick = close) { Text("إغلاق") } })
+    }
+
+    val restoreLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("تعذر قراءة ملف النسخة")
+                }
+                val plain = VaultSecurity.decryptBackup(backupPin, bytes)
+                val obj = JSONObject(String(plain, Charsets.UTF_8))
+                require(obj.optString("format") == "hesabati-backup-v1") { "صيغة النسخة غير مدعومة" }
+
+                val appArray = obj.getJSONArray("apps")
+                val restoredApps = (0 until appArray.length()).map { index ->
+                    val item = appArray.getJSONObject(index)
+                    AppEntry(
+                        id = item.getLong("id"),
+                        title = item.getString("title"),
+                        locked = item.optBoolean("locked"),
+                        custom = item.optBoolean("custom"),
+                        pinSalt = if (item.isNull("pinSalt")) null else item.getString("pinSalt"),
+                        pinHash = if (item.isNull("pinHash")) null else item.getString("pinHash")
+                    )
+                }
+                val accountArray = obj.getJSONArray("accounts")
+                val restoredAccounts = (0 until accountArray.length()).map { index ->
+                    val item = accountArray.getJSONObject(index)
+                    AccountEntry(
+                        id = item.getLong("id"),
+                        appId = item.getLong("appId"),
+                        name = item.optString("name"),
+                        email = item.optString("email"),
+                        password = item.optString("password"),
+                        phone = item.optString("phone"),
+                        note = item.optString("note")
+                    )
+                }
+                require(restoredAccounts.all { account -> restoredApps.any { it.id == account.appId } }) {
+                    "النسخة تحتوي على حسابات مرتبطة بأقسام غير موجودة"
+                }
+                withContext(Dispatchers.IO) {
+                    db.withTransaction {
+                        dao.clearAccounts()
+                        dao.clearApps()
+                        dao.restoreApps(restoredApps)
+                        dao.restoreAccounts(restoredAccounts)
+                    }
+                }
+                report("تمت استعادة الأقسام والحسابات بنجاح.")
+            } catch (e: Exception) {
+                report("فشلت الاستعادة: ${e.message ?: "تحقق من رمز النسخة وسلامة الملف"}")
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("الإعدادات") },
+        text = {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("السماح بفتح التطبيق بالبصمة", Modifier.weight(1f), color = Ink)
+                    Switch(
+                        checked = bio,
+                        onCheckedChange = { value ->
+                            val available = BiometricManager.from(context).canAuthenticate(
+                                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                            ) == BiometricManager.BIOMETRIC_SUCCESS
+                            if (value && !available) report("البصمة أو قفل الجهاز غير متاح")
+                            else { bio = value; VaultSecurity.setBiometric(context, value) }
+                        }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("منع تصوير الشاشة", Modifier.weight(1f), color = Ink)
+                    Switch(
+                        checked = secure,
+                        onCheckedChange = { value ->
+                            secure = value
+                            VaultSecurity.setSecureScreen(context, value)
+                            (context as? ComponentActivity)?.window?.let { window ->
+                                if (value) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            }
+                        }
+                    )
+                }
+                Divider(color = Line)
+                Text("تغيير رمز التطبيق", style = MaterialTheme.typography.titleMedium, color = Ink)
+                OutlinedTextField(currentPin, { currentPin = it }, label = { Text("الرمز الحالي") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                OutlinedTextField(newPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) newPin = value }, label = { Text("الرمز الجديد (6 أرقام على الأقل)") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                Button(onClick = {
+                    if (!VaultSecurity.verify(context, currentPin)) report("الرمز الحالي غير صحيح")
+                    else if (newPin.length < 6) report("الرمز الجديد يجب أن يتكون من 6 أرقام على الأقل")
+                    else {
+                        VaultSecurity.setPin(context, newPin)
+                        currentPin = ""; newPin = ""
+                        report("تم تغيير رمز التطبيق")
+                    }
+                }, colors = ButtonDefaults.buttonColors(containerColor = Ink)) { Text("تحديث رمز التطبيق") }
+
+                Divider(color = Line)
+                Text("النسخ الاحتياطي والاستعادة", style = MaterialTheme.typography.titleMedium, color = Ink)
+                OutlinedTextField(
+                    backupPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) backupPin = value },
+                    label = { Text("رمز PIN الذي يحمي ملف النسخة") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true
+                )
+                Button(
+                    onClick = {
+                        if (backupPin.length >= 6 && VaultSecurity.verify(context, backupPin)) exportLauncher.launch("hesabati-backup.hsb")
+                        else report("أدخل رمز التطبيق الحالي الصحيح لتصدير النسخة")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink)
+                ) { Text("إنشاء نسخة مشفرة ومشاركتها") }
+                OutlinedButton(
+                    onClick = {
+                        if (backupPin.length >= 6) restoreLauncher.launch(arrayOf("*/*"))
+                        else report("أدخل رمز النسخة الاحتياطية أولاً")
+                    }
+                ) { Text("استعادة نسخة احتياطية") }
+                Text("ملف النسخة مشفر. يلزم إدخال الرمز نفسه الذي استُخدم عند إنشائه.", color = Ink, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("إغلاق") } }
+    )
 }
