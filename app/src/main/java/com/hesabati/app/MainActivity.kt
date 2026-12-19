@@ -399,7 +399,7 @@ class MainActivity : FragmentActivity() {
         )
             }
             page.notebook -> {
-                NotebookScreen(dao = dao, back = { showNotebook = false })
+                NotebookScreen(dao = dao, scope = scope, back = { showNotebook = false })
             }
             page.app != null -> {
                 AccountTable(page.app, dao) { selected = null }
@@ -678,9 +678,8 @@ private fun noteDate(timestamp: Long): String =
     SimpleDateFormat("yyyy/MM/dd  HH:mm", Locale("ar")).format(Date(timestamp))
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun NotebookScreen(dao: VaultDao, back: () -> Unit) {
+@Composable private fun NotebookScreen(dao: VaultDao, scope: kotlinx.coroutines.CoroutineScope, back: () -> Unit) {
     val notes by dao.notes().collectAsState(initial = emptyList())
-    val scope = rememberCoroutineScope()
     var editingNote by remember { mutableStateOf<NotebookNote?>(null) }
     var showEditor by remember { mutableStateOf(false) }
 
