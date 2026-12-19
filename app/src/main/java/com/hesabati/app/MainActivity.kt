@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -338,6 +339,7 @@ class MainActivity : FragmentActivity() {
     var appDeleteTarget by remember { mutableStateOf<AppEntry?>(null) }
     var appPinText by remember { mutableStateOf("") }
     var appPinMessage by remember { mutableStateOf("") }
+    var showAppPin by remember { mutableStateOf(false) }
 
     LaunchedEffect(AppLockSignal.requested.value) {
         if (AppLockSignal.requested.value && VaultSecurity.hasPin(context)) {
@@ -574,10 +576,24 @@ class MainActivity : FragmentActivity() {
                     Column {
                         Text(if (target.locked) "أدخل رمز هذا القسم." else "أنشئ رمزاً خاصاً لهذا القسم (6 أرقام على الأقل).")
                         OutlinedTextField(
-                            appPinText,
-                            { value -> if (value.length <= 12 && value.all(Char::isDigit)) { appPinText = normalizeArabicDigits(value); appPinMessage = "" } },
+                            value = toArabicDigits(appPinText),
+                            onValueChange = { value ->
+                                val normalized = normalizeArabicDigits(value)
+                                if (normalized.length <= 12 && normalized.all(Char::isDigit)) {
+                                    appPinText = normalized
+                                    appPinMessage = ""
+                                }
+                            },
                             label = { Text("رمز القسم") },
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showAppPin) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showAppPin = !showAppPin }) {
+                                    Icon(
+                                        if (showAppPin) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showAppPin) "إخفاء الرمز" else "إظهار الرمز"
+                                    )
+                                }
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                             singleLine = true
                         )
@@ -1282,14 +1298,69 @@ private fun normalizeArabicDigits(value: String): String = value.map { ch ->
     }
 }.joinToString("")
 
+private fun toArabicDigits(value: String): String = value.map { ch ->
+    if (ch in '0'..'9') ('٠'.code + (ch - '0')).toChar() else ch
+}.joinToString("")
+
 @Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, submit: ()->Unit, showBiometric: Boolean, biometric: ()->Unit) {
-    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Default.Lock, null, Modifier.size(54.dp), tint = Ink)
-        Spacer(Modifier.height(18.dp)); Text(if (setup) "إنشاء رمز الدخول" else "أدخل رمز الدخول", style = MaterialTheme.typography.headlineSmall, color = Ink)
-        OutlinedTextField(pin, { if (normalizeArabicDigits(it).length <= 12 && it.all(Char::isDigit)) onPin(normalizeArabicDigits(it)) }, label = { Text("رمز الدخول") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation())
-        if (message.isNotBlank()) Text(message, color = Ink)
-        Button(onClick = submit, colors = ButtonDefaults.buttonColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) { Text(if (setup) "حفظ الرمز" else "فتح التطبيق") }
-        if (!setup && showBiometric) TextButton(onClick = biometric) { Icon(Icons.Default.Fingerprint, null); Text(" فتح بالبصمة") }
+    var showPin by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 30.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher),
+            contentDescription = "أيقونة تطبيق حساباتي",
+            modifier = Modifier.size(156.dp),
+            contentScale = ContentScale.Fit
+        )
+        Spacer(Modifier.height(22.dp))
+        Text("حساباتي", style = MaterialTheme.typography.headlineMedium, color = Ink)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (setup) "أنشئ رمز الدخول لحماية بياناتك" else "أدخل رمز الدخول لفتح التطبيق",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Ink.copy(alpha = 0.72f)
+        )
+        Spacer(Modifier.height(18.dp))
+        OutlinedTextField(
+            value = toArabicDigits(pin),
+            onValueChange = {
+                val normalized = normalizeArabicDigits(it)
+                if (normalized.length <= 12 && normalized.all(Char::isDigit)) onPin(normalized)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("رمز الدخول بالأرقام العربية") },
+            trailingIcon = {
+                IconButton(onClick = { showPin = !showPin }) {
+                    Icon(
+                        if (showPin) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showPin) "إخفاء الرمز" else "إظهار الرمز"
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+            singleLine = true
+        )
+        if (message.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(message, color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = submit,
+            colors = ButtonDefaults.buttonColors(containerColor = Ink),
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) { Text(if (setup) "حفظ الرمز" else "فتح التطبيق") }
+        if (!setup && showBiometric) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = biometric) {
+                Icon(Icons.Default.Fingerprint, null)
+                Text(" فتح بالبصمة")
+            }
+        }
     }
 }
 
@@ -1386,6 +1457,9 @@ private fun normalizeArabicDigits(value: String): String = value.map { ch ->
     var backupPin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
+    var showCurrentPin by remember { mutableStateOf(false) }
+    var showNewPin by remember { mutableStateOf(false) }
+    var showBackupPin by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<Triple<List<AppEntry>, List<AccountEntry>, List<NotebookNote>>?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -1552,8 +1626,38 @@ private fun normalizeArabicDigits(value: String): String = value.map { ch ->
                 }
                 Divider(color = Line)
                 Text("تغيير رمز التطبيق", style = MaterialTheme.typography.titleMedium, color = Ink)
-                OutlinedTextField(currentPin, { currentPin = normalizeArabicDigits(it) }, label = { Text("الرمز الحالي") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
-                OutlinedTextField(newPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) newPin = normalizeArabicDigits(value) }, label = { Text("الرمز الجديد (6 أرقام على الأقل)") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                OutlinedTextField(
+                    value = toArabicDigits(currentPin),
+                    onValueChange = { value ->
+                        val normalized = normalizeArabicDigits(value)
+                        if (normalized.length <= 12 && normalized.all(Char::isDigit)) currentPin = normalized
+                    },
+                    label = { Text("الرمز الحالي بالأرقام العربية") },
+                    visualTransformation = if (showCurrentPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showCurrentPin = !showCurrentPin }) {
+                            Icon(if (showCurrentPin) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "إظهار أو إخفاء الرمز الحالي")
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = toArabicDigits(newPin),
+                    onValueChange = { value ->
+                        val normalized = normalizeArabicDigits(value)
+                        if (normalized.length <= 12 && normalized.all(Char::isDigit)) newPin = normalized
+                    },
+                    label = { Text("الرمز الجديد (٦ أرقام على الأقل)") },
+                    visualTransformation = if (showNewPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showNewPin = !showNewPin }) {
+                            Icon(if (showNewPin) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "إظهار أو إخفاء الرمز الجديد")
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true
+                )
                 Button(onClick = {
                     if (!VaultSecurity.verify(context, currentPin)) report("الرمز الحالي غير صحيح")
                     else if (newPin.length < 6) report("الرمز الجديد يجب أن يتكون من 6 أرقام على الأقل")
@@ -1567,9 +1671,18 @@ private fun normalizeArabicDigits(value: String): String = value.map { ch ->
                 Divider(color = Line)
                 Text("النسخ الاحتياطي والاستعادة", style = MaterialTheme.typography.titleMedium, color = Ink)
                 OutlinedTextField(
-                    backupPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) backupPin = normalizeArabicDigits(value) },
-                    label = { Text("رمز الدخول الذي يحمي ملف النسخة") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    value = toArabicDigits(backupPin),
+                    onValueChange = { value ->
+                        val normalized = normalizeArabicDigits(value)
+                        if (normalized.length <= 12 && normalized.all(Char::isDigit)) backupPin = normalized
+                    },
+                    label = { Text("رمز حماية النسخة بالأرقام العربية") },
+                    visualTransformation = if (showBackupPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showBackupPin = !showBackupPin }) {
+                            Icon(if (showBackupPin) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "إظهار أو إخفاء رمز النسخة")
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true
                 )
