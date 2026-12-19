@@ -6,6 +6,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import android.widget.Toast
 import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
@@ -100,14 +109,16 @@ data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title
 )
 data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val appId: Long, val name: String = "", val email: String = "", val password: String = "", val phone: String = "", val note: String = "")
 
-@Entity(tableName = "notebook_notes", indices = [Index("updatedAt")])
+@Entity(tableName = "notebook_notes", indices = [Index("updatedAt"), Index("category"), Index("isPinned")])
 data class NotebookNote(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String = "",
     val body: String = "",
     val imageData: ByteArray? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isPinned: Boolean = false,
+    val category: String = "عام"
 )
 
 @Dao interface VaultDao {
@@ -124,7 +135,7 @@ data class NotebookNote(
     @Query("SELECT * FROM accounts ORDER BY id") suspend fun allAccounts(): List<AccountEntry>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreApps(items: List<AppEntry>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreAccounts(items: List<AccountEntry>)
-    @Query("SELECT * FROM notebook_notes ORDER BY updatedAt DESC, id DESC") fun notes(): kotlinx.coroutines.flow.Flow<List<NotebookNote>>
+    @Query("SELECT * FROM notebook_notes ORDER BY isPinned DESC, updatedAt DESC, id DESC") fun notes(): kotlinx.coroutines.flow.Flow<List<NotebookNote>>
     @Query("SELECT * FROM notebook_notes ORDER BY updatedAt DESC, id DESC") suspend fun allNotes(): List<NotebookNote>
     @Insert suspend fun addNote(note: NotebookNote): Long
     @Update suspend fun updateNote(note: NotebookNote)
@@ -176,7 +187,15 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_notebook_notes_updatedAt ON notebook_notes(updatedAt)")
     }
 }
-@Database(entities = [AppEntry::class, AccountEntry::class, NotebookNote::class], version = 4, exportSchema = false)
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notebook_notes ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE notebook_notes ADD COLUMN category TEXT NOT NULL DEFAULT 'عام'")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_notebook_notes_category ON notebook_notes(category)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_notebook_notes_isPinned ON notebook_notes(isPinned)")
+    }
+}
+@Database(entities = [AppEntry::class, AccountEntry::class, NotebookNote::class], version = 5, exportSchema = false)
 abstract class VaultDb : RoomDatabase() { abstract fun dao(): VaultDao }
 
 private object VaultSecurity {
@@ -249,7 +268,7 @@ private object VaultSecurity {
     fun database(c: Context): VaultDb {
         SQLiteDatabase.loadLibs(c)
         val factory = SupportFactory(SQLiteDatabase.getBytes(b64(dbPassphrase(c)).toCharArray()))
-        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -677,11 +696,156 @@ private fun compressNotebookImage(context: Context, uri: Uri): ByteArray {
 private fun noteDate(timestamp: Long): String =
     SimpleDateFormat("yyyy/MM/dd  HH:mm", Locale("ar")).format(Date(timestamp))
 
+private val NotebookCategories = listOf("عام", "العمل", "الحسابات", "المعلومات الشخصية")
+
+private fun notebookText(note: NotebookNote): String = buildString {
+    append(note.title.ifBlank { "ملاحظة بدون عنوان" })
+    append("\n")
+    append("التصنيف: ")
+    append(note.category)
+    append("\n")
+    append("تاريخ التحديث: ")
+    append(noteDate(note.updatedAt))
+    append("\n\n")
+    append(note.body)
+}
+
+private fun safeDocumentName(title: String, extension: String): String {
+    val base = title.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        .take(45).ifBlank { "ملاحظة" }
+    return base + extension
+}
+
+private fun createNotebookPdf(note: NotebookNote): ByteArray {
+    val document = PdfDocument()
+    val pageWidth = 595
+    val pageHeight = 842
+    val margin = 42f
+    val contentWidth = pageWidth - (margin * 2).toInt()
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        textSize = 23f
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    }
+    val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.DKGRAY
+        textSize = 12f
+    }
+    val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        textSize = 16f
+    }
+    val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.GRAY
+        textSize = 10f
+        textAlign = Paint.Align.CENTER
+    }
+    var pageNumber = 1
+    var currentPage = document.startPage(
+        PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+    )
+    var canvas = currentPage.canvas
+    var y = margin
+
+    fun finishCurrentPage() {
+        canvas.drawText(pageNumber.toString(), pageWidth / 2f, pageHeight - 20f, footerPaint)
+        document.finishPage(currentPage)
+        pageNumber++
+    }
+    fun startNextPage() {
+        finishCurrentPage()
+        currentPage = document.startPage(
+            PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+        )
+        canvas = currentPage.canvas
+        y = margin
+    }
+    fun makeLayout(text: String, paint: TextPaint): StaticLayout =
+        StaticLayout.Builder.obtain(text.ifBlank { " " }, 0, text.ifBlank { " " }.length, paint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_OPPOSITE)
+            .setTextDirection(TextDirectionHeuristics.RTL)
+            .setLineSpacing(5f, 1f)
+            .build()
+
+    fun drawLayoutAcrossPages(layout: StaticLayout) {
+        var line = 0
+        while (line < layout.lineCount) {
+            val lineHeight = (layout.getLineBottom(line) - layout.getLineTop(line)).toFloat()
+            if (y + lineHeight > pageHeight - margin) startNextPage()
+            val top = layout.getLineTop(line)
+            val bottom = layout.getLineBottom(line)
+            canvas.save()
+            canvas.translate(margin, y - top)
+            canvas.clipRect(0f, top.toFloat(), contentWidth.toFloat(), bottom.toFloat())
+            layout.draw(canvas)
+            canvas.restore()
+            y += lineHeight + 2f
+            line++
+        }
+    }
+
+    return try {
+        canvas.drawText("دفتر الملاحظات", pageWidth - margin, y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.GRAY
+            textSize = 11f
+            textAlign = Paint.Align.RIGHT
+        })
+        y += 24f
+        drawLayoutAcrossPages(makeLayout(note.title.ifBlank { "ملاحظة بدون عنوان" }, titlePaint))
+        y += 8f
+        drawLayoutAcrossPages(makeLayout("التصنيف: " + note.category + "    |    " + noteDate(note.updatedAt), metaPaint))
+        y += 14f
+
+        val imageBytes = note.imageData
+        if (imageBytes != null) {
+            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            if (bitmap != null) {
+                val ratio = minOf(1f, contentWidth.toFloat() / bitmap.width.toFloat(), 260f / bitmap.height.toFloat())
+                val drawWidth = bitmap.width * ratio
+                val drawHeight = bitmap.height * ratio
+                if (y + drawHeight > pageHeight - margin) startNextPage()
+                canvas.drawBitmap(
+                    bitmap,
+                    null,
+                    RectF(margin, y, margin + drawWidth, y + drawHeight),
+                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                )
+                y += drawHeight + 16f
+                bitmap.recycle()
+            }
+        }
+
+        if (note.body.isNotBlank()) {
+            drawLayoutAcrossPages(makeLayout(note.body, bodyPaint))
+        }
+        finishCurrentPage()
+        ByteArrayOutputStream().use { output ->
+            document.writeTo(output)
+            output.toByteArray()
+        }
+    } finally {
+        document.close()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun NotebookScreen(dao: VaultDao, scope: kotlinx.coroutines.CoroutineScope, back: () -> Unit) {
     val notes by dao.notes().collectAsState(initial = emptyList())
     var editingNote by remember { mutableStateOf<NotebookNote?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("الكل") }
+    val categories = listOf("الكل") + NotebookCategories
+    val filteredNotes = remember(notes, searchQuery, selectedCategory) {
+        val query = searchQuery.trim().lowercase(Locale.ROOT)
+        notes.filter { note ->
+            val matchesSearch = query.isBlank() ||
+                note.title.lowercase(Locale.ROOT).contains(query) ||
+                note.body.lowercase(Locale.ROOT).contains(query)
+            val matchesCategory = selectedCategory == "الكل" || note.category == selectedCategory
+            matchesSearch && matchesCategory
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -698,51 +862,110 @@ private fun noteDate(timestamp: Long): String =
             ) { Icon(Icons.Default.Add, contentDescription = "إضافة ملاحظة") }
         }
     ) { padding ->
-        if (notes.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                label = { Text("ابحث في العنوان أو نص الملاحظة") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+                    }
+                },
+                singleLine = true
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Default.MenuBook, contentDescription = null, tint = Ink, modifier = Modifier.size(52.dp))
-                Spacer(Modifier.height(12.dp))
-                Text("دفترك الخاص", style = MaterialTheme.typography.titleLarge, color = Ink)
-                Spacer(Modifier.height(6.dp))
-                Text("احفظ أفكارك ومعلوماتك المهمة، وأرفق صورة بكل ملاحظة.", color = Ink, style = MaterialTheme.typography.bodyMedium)
+                categories.forEach { category ->
+                    FilterChip(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        label = { Text(category) }
+                    )
+                }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(12.dp, 12.dp, 12.dp, 88.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                items(notes, key = { it.id }) { note ->
-                    Card(
-                        onClick = { editingNote = note; showEditor = true },
-                        modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
-                        colors = CardDefaults.cardColors(containerColor = Paper),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    note.title.ifBlank { "ملاحظة بدون عنوان" },
-                                    modifier = Modifier.weight(1f),
-                                    color = Ink,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1
-                                )
-                                if (note.imageData != null) {
-                                    Icon(Icons.Default.Image, contentDescription = "تحتوي على صورة", tint = Ink)
+
+            if (filteredNotes.isEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        if (searchQuery.isNotBlank() || selectedCategory != "الكل") Icons.Default.SearchOff else Icons.Default.MenuBook,
+                        contentDescription = null,
+                        tint = Ink,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (notes.isEmpty()) "دفترك الخاص" else "لا توجد ملاحظات مطابقة",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Ink
+                    )
+                    Text(
+                        if (notes.isEmpty()) "أضف ملاحظتك الأولى، ويمكنك إرفاق صورة بها." else "جرّب كلمة بحث أو تصنيفاً آخر.",
+                        color = Ink,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(12.dp, 10.dp, 12.dp, 88.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    items(filteredNotes, key = { it.id }) { note ->
+                        Card(
+                            onClick = { editingNote = note; showEditor = true },
+                            modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
+                            colors = CardDefaults.cardColors(containerColor = Paper),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        note.title.ifBlank { "ملاحظة بدون عنوان" },
+                                        modifier = Modifier.weight(1f),
+                                        color = Ink,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                dao.updateNote(note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()))
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (note.isPinned) Icons.Default.PushPin else Icons.Default.PushPin,
+                                            contentDescription = if (note.isPinned) "إلغاء التثبيت" else "تثبيت الملاحظة",
+                                            tint = if (note.isPinned) Ink else Ink.copy(alpha = 0.45f)
+                                        )
+                                    }
+                                    if (note.imageData != null) Icon(Icons.Default.Image, contentDescription = "تحتوي على صورة", tint = Ink)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        color = Ink.copy(alpha = 0.07f),
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Text(note.category, Modifier.padding(horizontal = 9.dp, vertical = 4.dp), color = Ink, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(noteDate(note.updatedAt), color = Ink.copy(alpha = 0.62f), style = MaterialTheme.typography.labelSmall)
+                                }
+                                if (note.body.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(note.body, color = Ink, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
                                 }
                             }
-                            if (note.body.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(note.body, color = Ink, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(noteDate(note.updatedAt), color = Ink.copy(alpha = 0.62f), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -779,8 +1002,64 @@ private fun noteDate(timestamp: Long): String =
     var title by remember(initialNote?.id) { mutableStateOf(initialNote?.title ?: "") }
     var body by remember(initialNote?.id) { mutableStateOf(initialNote?.body ?: "") }
     var imageData by remember(initialNote?.id) { mutableStateOf(initialNote?.imageData) }
+    var category by remember(initialNote?.id) { mutableStateOf(initialNote?.category ?: "عام") }
+    var isPinned by remember(initialNote?.id) { mutableStateOf(initialNote?.isPinned ?: false) }
     var imageError by remember { mutableStateOf("") }
+    var exportError by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    fun currentNote(): NotebookNote {
+        val now = System.currentTimeMillis()
+        return NotebookNote(
+            id = initialNote?.id ?: 0L,
+            title = title.trim(),
+            body = body.trim(),
+            imageData = imageData,
+            createdAt = initialNote?.createdAt ?: now,
+            updatedAt = now,
+            isPinned = isPinned,
+            category = category
+        )
+    }
+
+    val textExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            val note = currentNote()
+            scope.launch {
+                try {
+                    val bytes = notebookText(note).toByteArray(Charsets.UTF_8)
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر إنشاء الملف")
+                        output.use { it.write(bytes); it.flush() }
+                    }
+                    Toast.makeText(context, "تم تصدير الملاحظة كنص", Toast.LENGTH_SHORT).show()
+                } catch (error: Exception) {
+                    exportError = "تعذر تصدير النص: " + (error.message ?: "خطأ غير معروف")
+                }
+            }
+        }
+    }
+    val pdfExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) {
+            val note = currentNote()
+            scope.launch {
+                try {
+                    val bytes = withContext(Dispatchers.Default) { createNotebookPdf(note) }
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر إنشاء ملف PDF")
+                        output.use { it.write(bytes); it.flush() }
+                    }
+                    Toast.makeText(context, "تم تصدير الملاحظة PDF مع الصورة", Toast.LENGTH_SHORT).show()
+                } catch (error: Exception) {
+                    exportError = "تعذر تصدير PDF: " + (error.message ?: "خطأ غير معروف")
+                }
+            }
+        }
+    }
 
     val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
@@ -805,7 +1084,7 @@ private fun noteDate(timestamp: Long): String =
         onDismissRequest = onDismiss,
         title = { Text(if (initialNote == null) "ملاحظة جديدة" else "تعديل الملاحظة") },
         text = {
-            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 580.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -813,7 +1092,25 @@ private fun noteDate(timestamp: Long): String =
                     label = { Text("عنوان الملاحظة") },
                     singleLine = true
                 )
-                Spacer(Modifier.height(9.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("تصنيف الملاحظة", color = Ink, style = MaterialTheme.typography.labelLarge)
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    NotebookCategories.forEach { value ->
+                        FilterChip(
+                            selected = category == value,
+                            onClick = { category = value },
+                            label = { Text(value) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("تثبيت الملاحظة في أعلى الدفتر", Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = isPinned, onCheckedChange = { isPinned = it })
+                }
+                Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it },
@@ -849,28 +1146,42 @@ private fun noteDate(timestamp: Long): String =
                     Spacer(Modifier.height(5.dp))
                     Text(imageError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                if (exportError.isNotBlank()) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(exportError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 if (initialNote != null) {
                     Spacer(Modifier.height(6.dp))
                     Text("آخر تحديث: " + noteDate(initialNote.updatedAt), color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
+                }
+                if (initialNote != null || title.isNotBlank() || body.isNotBlank() || imageData != null) {
+                    Divider(Modifier.padding(vertical = 8.dp), color = Line)
+                    Text("تصدير الملاحظة", style = MaterialTheme.typography.labelLarge, color = Ink)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = { textExportLauncher.launch(safeDocumentName(title, ".txt")) }
+                        ) {
+                            Icon(Icons.Default.TextSnippet, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("كنص")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = { pdfExportLauncher.launch(safeDocumentName(title, ".pdf")) }
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF مع الصورة")
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = title.isNotBlank() || body.isNotBlank() || imageData != null,
-                onClick = {
-                    val now = System.currentTimeMillis()
-                    onSave(
-                        NotebookNote(
-                            id = initialNote?.id ?: 0L,
-                            title = title.trim(),
-                            body = body.trim(),
-                            imageData = imageData,
-                            createdAt = initialNote?.createdAt ?: now,
-                            updatedAt = now
-                        )
-                    )
-                }
+                onClick = { onSave(currentNote()) }
             ) { Text("حفظ الملاحظة") }
         },
         dismissButton = {
@@ -1057,7 +1368,9 @@ private fun noteDate(timestamp: Long): String =
                             .put("body", note.body)
                             .put("imageData", note.imageData?.let { VaultSecurity.b64(it) } ?: JSONObject.NULL)
                             .put("createdAt", note.createdAt)
-                            .put("updatedAt", note.updatedAt))
+                            .put("updatedAt", note.updatedAt)
+                            .put("isPinned", note.isPinned)
+                            .put("category", note.category))
                     }
                 })
                     VaultSecurity.encryptBackup(backupPin, obj.toString().toByteArray(Charsets.UTF_8))
@@ -1131,7 +1444,9 @@ private fun noteDate(timestamp: Long): String =
                         body = item.optString("body"),
                         imageData = if (item.isNull("imageData")) null else VaultSecurity.un64(item.getString("imageData")),
                         createdAt = item.optLong("createdAt", System.currentTimeMillis()),
-                        updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+                        updatedAt = item.optLong("updatedAt", System.currentTimeMillis()),
+                        isPinned = item.optBoolean("isPinned", false),
+                        category = item.optString("category", "عام")
                     )
                 }
                 Triple(restoredApps, restoredAccounts, restoredNotes)
