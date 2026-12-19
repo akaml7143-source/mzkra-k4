@@ -1134,7 +1134,7 @@ private fun noteDate(timestamp: Long): String =
                         updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
                     )
                 }
-                restoredApps to restoredAccounts to restoredNotes
+                Triple(restoredApps, restoredAccounts, restoredNotes)
 
                 }
                 pendingRestore = restoredData
