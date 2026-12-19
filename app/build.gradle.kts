@@ -11,8 +11,10 @@ android {
         applicationId = "com.hesabati.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+        // The app targets physical Android phones, not x86 emulators.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -20,10 +22,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    // The app is intended for physical Android phones; omit emulator-only x86 native SQLCipher binaries.
-    defaultConfig {
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-    }
     buildTypes {
         debug {
             // Keep the directly installable debug APK compact while retaining debugging support.
