@@ -63,7 +63,16 @@ private val Line = androidx.compose.ui.graphics.Color(0xFFE6E6E6)
 
 @Entity(tableName = "account_apps")
 data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title: String, val locked: Boolean = false, val custom: Boolean = false, val pinSalt: String? = null, val pinHash: String? = null)
-@Entity(tableName = "accounts", indices = [Index("appId")])
+@Entity(
+    tableName = "accounts",
+    indices = [Index("appId")],
+    foreignKeys = [ForeignKey(
+        entity = AppEntry::class,
+        parentColumns = ["id"],
+        childColumns = ["appId"],
+        onDelete = ForeignKey.CASCADE
+    )]
+)
 data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val appId: Long, val name: String = "", val email: String = "", val password: String = "", val phone: String = "", val note: String = "")
 @Dao interface VaultDao {
     @Query("SELECT * FROM account_apps ORDER BY id") fun apps(): kotlinx.coroutines.flow.Flow<List<AppEntry>>
@@ -73,7 +82,6 @@ data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val a
     @Update suspend fun updateApp(a: AppEntry)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(a: AccountEntry): Long
     @Delete suspend fun deleteApp(a: AppEntry)
-    @Query("DELETE FROM accounts WHERE appId=:id") suspend fun deleteAccounts(id: Long)
     @Query("DELETE FROM accounts") suspend fun clearAccounts()
     @Query("DELETE FROM account_apps") suspend fun clearApps()
     @Query("SELECT * FROM account_apps ORDER BY id") suspend fun allApps(): List<AppEntry>
@@ -87,7 +95,30 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE account_apps ADD COLUMN pinHash TEXT")
     }
 }
-@Database(entities = [AppEntry::class, AccountEntry::class], version = 2, exportSchema = false)
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS accounts_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                appId INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                note TEXT NOT NULL,
+                FOREIGN KEY(appId) REFERENCES account_apps(id) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+        """.trimIndent())
+        db.execSQL("""
+            INSERT INTO accounts_new (id, appId, name, email, password, phone, note)
+            SELECT id, appId, name, email, password, phone, note FROM accounts
+        """.trimIndent())
+        db.execSQL("DROP TABLE accounts")
+        db.execSQL("ALTER TABLE accounts_new RENAME TO accounts")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_accounts_appId ON accounts(appId)")
+    }
+}
+@Database(entities = [AppEntry::class, AccountEntry::class], version = 3, exportSchema = false)
 abstract class VaultDb : RoomDatabase() { abstract fun dao(): VaultDao }
 
 private object VaultSecurity {
@@ -141,7 +172,7 @@ private object VaultSecurity {
     fun database(c: Context): VaultDb {
         SQLiteDatabase.loadLibs(c)
         val factory = SupportFactory(SQLiteDatabase.getBytes(b64(dbPassphrase(c)).toCharArray()))
-        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2).build()
+        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -484,7 +515,6 @@ class MainActivity : FragmentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         scope.launch(Dispatchers.IO) {
-                            dao.deleteAccounts(deleteTarget.id)
                             dao.deleteApp(deleteTarget)
                         }
                         appDeleteTarget = null
