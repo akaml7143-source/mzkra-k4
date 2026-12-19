@@ -1152,7 +1152,7 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(start = 14.dp, end = 58.dp, top = 18.dp, bottom = 26.dp)
+                            .padding(start = 58.dp, end = 14.dp, top = 18.dp, bottom = 26.dp)
                     ) {
                         Text("دفتر الملاحظات", color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelMedium)
                         Spacer(Modifier.height(8.dp))
@@ -1552,7 +1552,7 @@ private fun normalizeArabicDigits(value: String): String = value.map { ch ->
                 }
                 Divider(color = Line)
                 Text("تغيير رمز التطبيق", style = MaterialTheme.typography.titleMedium, color = Ink)
-                OutlinedTextField(currentPin, { currentPin = it }, label = { Text("الرمز الحالي") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                OutlinedTextField(currentPin, { currentPin = normalizeArabicDigits(it) }, label = { Text("الرمز الحالي") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
                 OutlinedTextField(newPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) newPin = normalizeArabicDigits(value) }, label = { Text("الرمز الجديد (6 أرقام على الأقل)") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
                 Button(onClick = {
                     if (!VaultSecurity.verify(context, currentPin)) report("الرمز الحالي غير صحيح")
