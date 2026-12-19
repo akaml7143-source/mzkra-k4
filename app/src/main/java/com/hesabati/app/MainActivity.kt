@@ -1,6 +1,8 @@
 package com.hesabati.app
 
 import android.os.Bundle
+import android.os.Build
+import android.os.PersistableBundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.fragment.app.FragmentActivity
@@ -50,10 +52,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.content.Context
+import android.content.ClipDescription
 import android.content.Intent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -604,11 +608,17 @@ class MainActivity : FragmentActivity() {
     var phone by remember(row.id) { mutableStateOf(row.phone) }
     var note by remember(row.id) { mutableStateOf(row.note) }
     var visible by remember { mutableStateOf(false) }
+    var dirty by remember(row.id) { mutableStateOf(false) }
     val stableId = remember(row.id, isLast) { if (row.id == 0L) System.nanoTime().coerceAtLeast(1L) else row.id }
     val ctx = LocalContext.current
     val copyValue: (String, String) -> Unit = { label, value ->
         if (value.isNotBlank()) {
             val clip = android.content.ClipData.newPlainText(label, value)
+            if (label == "كلمة السر" && Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
         }
     }
@@ -617,15 +627,26 @@ class MainActivity : FragmentActivity() {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, content)
         ctx.startActivity(Intent.createChooser(send, "مشاركة الحساب"))
     }
+    LaunchedEffect(name, email, password, phone, note, dirty) {
+        if (dirty) {
+            delay(350)
+            val hasContent = name.isNotBlank() || email.isNotBlank() || password.isNotBlank() ||
+                phone.isNotBlank() || note.isNotBlank()
+            if (!isLast || hasContent) {
+                onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = phone, note = note))
+            }
+            dirty = false
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(name, { name = it; onSave(row.copy(id = stableId, name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.width(180.dp).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الاسم", name) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(email, { email = it; onSave(row.copy(id = stableId, name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.width(180.dp).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الإيميل", email) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(password, { password = it; onSave(row.copy(id = stableId, name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.width(180.dp).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { copyValue("كلمة السر", password) }) { Icon(Icons.Default.ContentCopy, null) } } })
+            OutlinedTextField(name, { name = it; dirty = true }, Modifier.width(180.dp).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الاسم", name) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(email, { email = it; dirty = true }, Modifier.width(180.dp).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الإيميل", email) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(password, { password = it; dirty = true }, Modifier.width(180.dp).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { copyValue("كلمة السر", password) }) { Icon(Icons.Default.ContentCopy, null) } } })
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(phone, { phone = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = it, note = note)) }, Modifier.width(180.dp), label = { Text("رقم الهاتف") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("رقم الهاتف", phone) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(note, { note = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.width(180.dp).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("ملاحظة", note) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(phone, { phone = it; dirty = true }, Modifier.width(180.dp), label = { Text("رقم الهاتف") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("رقم الهاتف", phone) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(note, { note = it; dirty = true }, Modifier.width(180.dp).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("ملاحظة", note) }) { Icon(Icons.Default.ContentCopy, null) } })
             IconButton(onClick = shareRow) { Icon(Icons.Default.Share, contentDescription = "مشاركة الحساب", tint = Ink) }
         }
         Divider(color = Line, thickness = 1.dp)
