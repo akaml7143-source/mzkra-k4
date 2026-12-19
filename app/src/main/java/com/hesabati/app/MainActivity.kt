@@ -127,8 +127,27 @@ private object VaultSecurity {
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
     fun hasPin(c: Context) = prefs(c).contains("pin_hash")
     private fun hash(pin: String, salt: ByteArray): ByteArray {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, 180_000, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val chars = pin.toCharArray()
+        val spec = PBEKeySpec(chars, salt, 180_000, 256)
+        chars.fill('\u0000')
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+    private fun deriveBackupKey(pin: String, salt: ByteArray): SecretKey {
+        val chars = pin.toCharArray()
+        val spec = PBEKeySpec(chars, salt, 250_000, 256)
+        chars.fill('\u0000')
+        return try {
+            SecretKeySpec(
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded,
+                "AES"
+            )
+        } finally {
+            spec.clearPassword()
+        }
     }
     fun createPinVerifier(pin: String): Pair<String, String> {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -176,16 +195,14 @@ private object VaultSecurity {
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
-        val key = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        val key = deriveBackupKey(pin, salt)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key)
         return "HESABATI1".toByteArray() + salt + cipher.iv + cipher.doFinal(plain)
     }
     fun decryptBackup(pin: String, bytes: ByteArray): ByteArray {
         require(bytes.size > 37 && String(bytes.copyOfRange(0,9)) == "HESABATI1") { "ملف النسخة غير صالح" }
         val salt = bytes.copyOfRange(9,25); val iv = bytes.copyOfRange(25,37)
-        val spec = PBEKeySpec(pin.toCharArray(), salt, 250_000, 256)
-        val key = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        val key = deriveBackupKey(pin, salt)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
         return cipher.doFinal(bytes.copyOfRange(37, bytes.size))
     }
