@@ -1,8 +1,10 @@
 package com.hesabati.app
 
 import android.os.Bundle
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
@@ -97,7 +99,7 @@ private object VaultSecurity {
     fun hasPin(c: Context) = prefs(c).contains("pin_hash")
     private fun hash(pin: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(pin.toCharArray(), salt, 180_000, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return SecretKeyFactory.getInstance(if (Build.VERSION.SDK_INT >= 26) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1").generateSecret(spec).encoded
     }
     fun createPinVerifier(pin: String): Pair<String, String> {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -140,7 +142,7 @@ private object VaultSecurity {
     }
     fun database(c: Context): VaultDb {
         SQLiteDatabase.loadLibs(c)
-        val factory = SupportFactory(SQLiteDatabase.getBytes(dbPassphrase(c)))
+        val factory = SupportFactory(SQLiteDatabase.getBytes(b64(dbPassphrase(c)).toCharArray()))
         return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2).build()
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
@@ -164,7 +166,7 @@ private object VaultSecurity {
 
 private object AppLockSignal { val requested = mutableStateOf(false) }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         if (VaultSecurity.hasPin(this)) AppLockSignal.requested.value = true
@@ -241,7 +243,7 @@ class MainActivity : ComponentActivity() {
                 val manager = BiometricManager.from(context)
                 if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS) {
                     val executor = ContextCompat.getMainExecutor(context)
-                    BiometricPrompt(context as ComponentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                    BiometricPrompt(context as FragmentActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                             unlocked = true
                             message = ""
