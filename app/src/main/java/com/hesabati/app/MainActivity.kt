@@ -1,7 +1,6 @@
 package com.hesabati.app
 
 import android.os.Bundle
-import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.fragment.app.FragmentActivity
@@ -52,7 +51,6 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,7 +97,7 @@ private object VaultSecurity {
     fun hasPin(c: Context) = prefs(c).contains("pin_hash")
     private fun hash(pin: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(pin.toCharArray(), salt, 180_000, 256)
-        return SecretKeyFactory.getInstance(if (Build.VERSION.SDK_INT >= 26) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1").generateSecret(spec).encoded
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
     }
     fun createPinVerifier(pin: String): Pair<String, String> {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -231,7 +229,7 @@ class MainActivity : FragmentActivity() {
 
     if (!unlocked) {
         PinScreen(
-            setup, pin, { pin = it }, message, { message = it },
+            setup, pin, { pin = it }, message,
             submit = {
                 if (setup) {
                     if (pin.length >= 6) {
@@ -516,7 +514,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-@Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, setMessage: (String)->Unit, submit: ()->Unit, showBiometric: Boolean, biometric: ()->Unit) {
+@Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, submit: ()->Unit, showBiometric: Boolean, biometric: ()->Unit) {
     Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Default.Lock, null, Modifier.size(54.dp), tint = Ink)
         Spacer(Modifier.height(18.dp)); Text(if (setup) "إنشاء رمز الدخول" else "أدخل رمز الدخول", style = MaterialTheme.typography.headlineSmall, color = Ink)
