@@ -717,9 +717,7 @@ class MainActivity : FragmentActivity() {
                 restoredApps to restoredAccounts
 
                 }
-                val restoredApps = restoredData.first
-                val restoredAccounts = restoredData.second
-
+                pendingRestore = restoredData
                 report("تم التحقق من النسخة. راجع رسالة التأكيد قبل استبدال بياناتك الحالية.")
             } catch (e: Exception) {
                 report("فشلت الاستعادة: ${e.message ?: "تحقق من رمز النسخة وسلامة الملف"}")
