@@ -430,6 +430,25 @@ class MainActivity : FragmentActivity() {
                 dismissButton = {
                     Row {
                         if (target.locked) {
+                            if (VaultSecurity.biometric(context)) {
+                                TextButton(onClick = {
+                                    val manager = BiometricManager.from(context)
+                                    if (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS) {
+                                        BiometricPrompt(context as FragmentActivity, ContextCompat.getMainExecutor(context), object : BiometricPrompt.AuthenticationCallback() {
+                                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                                selected = target
+                                                appPinTarget = null
+                                            }
+                                        }).authenticate(
+                                            BiometricPrompt.PromptInfo.Builder()
+                                                .setTitle("فتح قسم ${target.title}")
+                                                .setSubtitle("التحقق بالبصمة")
+                                                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                                                .build()
+                                        )
+                                    } else appPinMessage = "البصمة غير متاحة؛ استخدم رمز القسم"
+                                }) { Icon(Icons.Default.Fingerprint, null); Text("بصمة") }
+                            }
                             TextButton(onClick = {
                                 if (VaultSecurity.verifyPin(appPinText, target.pinSalt, target.pinHash)) {
                                     val unlockedApp = target.copy(locked = false, pinSalt = null, pinHash = null)
