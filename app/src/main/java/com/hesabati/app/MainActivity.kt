@@ -2,6 +2,15 @@ package com.hesabati.app
 
 import android.os.Bundle
 import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.os.PersistableBundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -11,6 +20,15 @@ import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +46,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -78,6 +99,17 @@ data class AppEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val title
     )]
 )
 data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val appId: Long, val name: String = "", val email: String = "", val password: String = "", val phone: String = "", val note: String = "")
+
+@Entity(tableName = "notebook_notes", indices = [Index("updatedAt")])
+data class NotebookNote(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String = "",
+    val body: String = "",
+    val imageData: ByteArray? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Dao interface VaultDao {
     @Query("SELECT * FROM account_apps ORDER BY id") fun apps(): kotlinx.coroutines.flow.Flow<List<AppEntry>>
     @Query("SELECT * FROM accounts WHERE appId=:appId ORDER BY id") fun accounts(appId: Long): kotlinx.coroutines.flow.Flow<List<AccountEntry>>
@@ -92,6 +124,13 @@ data class AccountEntry(@PrimaryKey(autoGenerate = true) val id: Long = 0, val a
     @Query("SELECT * FROM accounts ORDER BY id") suspend fun allAccounts(): List<AccountEntry>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreApps(items: List<AppEntry>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreAccounts(items: List<AccountEntry>)
+    @Query("SELECT * FROM notebook_notes ORDER BY updatedAt DESC, id DESC") fun notes(): kotlinx.coroutines.flow.Flow<List<NotebookNote>>
+    @Query("SELECT * FROM notebook_notes ORDER BY updatedAt DESC, id DESC") suspend fun allNotes(): List<NotebookNote>
+    @Insert suspend fun addNote(note: NotebookNote): Long
+    @Update suspend fun updateNote(note: NotebookNote)
+    @Delete suspend fun deleteNote(note: NotebookNote)
+    @Query("DELETE FROM notebook_notes") suspend fun clearNotes()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreNotes(items: List<NotebookNote>)
 }
 private val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
@@ -122,7 +161,22 @@ private val MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_accounts_appId ON accounts(appId)")
     }
 }
-@Database(entities = [AppEntry::class, AccountEntry::class], version = 3, exportSchema = false)
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS notebook_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                imageData BLOB,
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_notebook_notes_updatedAt ON notebook_notes(updatedAt)")
+    }
+}
+@Database(entities = [AppEntry::class, AccountEntry::class, NotebookNote::class], version = 4, exportSchema = false)
 abstract class VaultDb : RoomDatabase() { abstract fun dao(): VaultDao }
 
 private object VaultSecurity {
@@ -195,7 +249,7 @@ private object VaultSecurity {
     fun database(c: Context): VaultDb {
         SQLiteDatabase.loadLibs(c)
         val factory = SupportFactory(SQLiteDatabase.getBytes(b64(dbPassphrase(c)).toCharArray()))
-        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        return Room.databaseBuilder(c, VaultDb::class.java, "hesabati_vault.db").openHelperFactory(factory).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
     }
     fun encryptBackup(pin: String, plain: ByteArray): ByteArray {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -218,6 +272,8 @@ private object AppLockSignal {
     val requested = mutableStateOf(false)
     var skipNextStop: Boolean = false
 }
+
+private data class ScreenRoute(val locked: Boolean = false, val notebook: Boolean = false, val app: AppEntry? = null)
 
 class MainActivity : FragmentActivity() {
     override fun onStop() {
@@ -254,6 +310,7 @@ class MainActivity : FragmentActivity() {
     var query by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var showNotebook by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var appPinTarget by remember { mutableStateOf<AppEntry?>(null) }
@@ -265,6 +322,7 @@ class MainActivity : FragmentActivity() {
         if (AppLockSignal.requested.value && VaultSecurity.hasPin(context)) {
             unlocked = false
             selected = null
+            showNotebook = false
             AppLockSignal.requested.value = false
         }
     }
@@ -277,9 +335,27 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    BackHandler(selected != null) { selected = null }
+    BackHandler(selected != null || showNotebook) {
+        if (showNotebook) showNotebook = false else selected = null
+    }
 
-    if (!unlocked) {
+    val screenRoute = when {
+        !unlocked -> ScreenRoute(locked = true)
+        showNotebook -> ScreenRoute(notebook = true)
+        selected != null -> ScreenRoute(app = selected)
+        else -> ScreenRoute()
+    }
+
+    AnimatedContent(
+        targetState = screenRoute,
+        transitionSpec = {
+            (fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220))) togetherWith
+                fadeOut(animationSpec = tween(150))
+        },
+        label = "vault-screen-transition"
+    ) { page ->
+        when {
+            page.locked -> {
         PinScreen(
             setup, pin, { pin = it }, message,
             submit = {
@@ -321,14 +397,26 @@ class MainActivity : FragmentActivity() {
                 } else message = "البصمة غير متاحة على هذا الجهاز"
             }
         )
-    } else if (selected != null) {
-        AccountTable(selected!!, dao) { selected = null }
-    } else {
+            }
+            page.notebook -> {
+                NotebookScreen(dao = dao, back = { showNotebook = false })
+            }
+            page.app != null -> {
+                AccountTable(page.app, dao) { selected = null }
+            }
+            else -> {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = { Text("حساباتي", color = Ink) },
-                    actions = { IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, null, tint = Ink) } }
+                    actions = {
+                        IconButton(onClick = { showNotebook = true }) {
+                            Icon(Icons.Default.MenuBook, contentDescription = "دفتر الملاحظات", tint = Ink)
+                        }
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = Ink)
+                        }
+                    }
                 )
             },
             floatingActionButton = {
@@ -371,8 +459,10 @@ class MainActivity : FragmentActivity() {
                     }
                 } else {
                     LazyVerticalGrid(
-                        GridCells.Adaptive(104.dp), modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(4.dp)
+                        GridCells.Adaptive(92.dp), modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items(apps, key = { it.id }) { app ->
                             Card(
@@ -385,10 +475,11 @@ class MainActivity : FragmentActivity() {
                                 },
                                 colors = CardDefaults.cardColors(containerColor = Paper),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                                modifier = Modifier.padding(6.dp)
+                                modifier = Modifier.padding(4.dp).animateContentSize(animationSpec = tween(180)),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                             ) {
                                 Column(
-                                    Modifier.fillMaxWidth().padding(10.dp),
+                                    Modifier.fillMaxWidth().padding(7.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -398,30 +489,30 @@ class MainActivity : FragmentActivity() {
                                                 appPinText = ""
                                                 appPinMessage = ""
                                             },
-                                            modifier = Modifier.size(28.dp)
+                                            modifier = Modifier.size(24.dp)
                                         ) {
                                             Icon(
                                                 if (app.locked) Icons.Default.Lock else Icons.Default.LockOpen,
                                                 contentDescription = "إعداد قفل القسم",
                                                 tint = Ink,
-                                                modifier = Modifier.size(17.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { appDeleteTarget = app },
-                                            modifier = Modifier.size(28.dp)
+                                            modifier = Modifier.size(24.dp)
                                         ) {
-                                            Icon(Icons.Default.DeleteOutline, contentDescription = "حذف القسم", tint = Ink, modifier = Modifier.size(17.dp))
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "حذف القسم", tint = Ink, modifier = Modifier.size(15.dp))
                                         }
                                     }
                                     Icon(
                                         appIcon(app.title, app.locked),
                                         contentDescription = null,
-                                        modifier = Modifier.size(34.dp),
+                                        modifier = Modifier.size(28.dp),
                                         tint = Ink
                                     )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(app.title, color = Ink)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(app.title, color = Ink, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                 }
                             }
                         }
@@ -545,6 +636,8 @@ class MainActivity : FragmentActivity() {
                 dismissButton = { TextButton(onClick = { appDeleteTarget = null }) { Text("إلغاء") } }
             )
         }
+            }
+        }
     }
 }
 
@@ -609,6 +702,16 @@ class MainActivity : FragmentActivity() {
     var note by remember(row.id) { mutableStateOf(row.note) }
     var visible by remember { mutableStateOf(false) }
     var dirty by remember(row.id) { mutableStateOf(false) }
+    var nameFocused by remember(row.id) { mutableStateOf(false) }
+    var emailFocused by remember(row.id) { mutableStateOf(false) }
+    var passwordFocused by remember(row.id) { mutableStateOf(false) }
+    var phoneFocused by remember(row.id) { mutableStateOf(false) }
+    var noteFocused by remember(row.id) { mutableStateOf(false) }
+    val nameWidth by animateDpAsState(if (nameFocused) 190.dp else 128.dp, tween(180), label = "name-field-width")
+    val emailWidth by animateDpAsState(if (emailFocused) 200.dp else 132.dp, tween(180), label = "email-field-width")
+    val passwordWidth by animateDpAsState(if (passwordFocused) 190.dp else 128.dp, tween(180), label = "password-field-width")
+    val phoneWidth by animateDpAsState(if (phoneFocused) 180.dp else 124.dp, tween(180), label = "phone-field-width")
+    val noteWidth by animateDpAsState(if (noteFocused) 190.dp else 128.dp, tween(180), label = "note-field-width")
     val stableId = remember(row.id, isLast) { if (row.id == 0L) System.nanoTime().coerceAtLeast(1L) else row.id }
     val ctx = LocalContext.current
     val copyValue: (String, String) -> Unit = { label, value ->
@@ -623,7 +726,7 @@ class MainActivity : FragmentActivity() {
         }
     }
     val shareRow = {
-        val content = "الاسم: $name\nالإيميل: $email\nكلمة السر: $password\nالهاتف: $phone\nملاحظة: $note"
+        val content = "الاسم: " + name + "\nالإيميل: " + email + "\nكلمة السر: " + password + "\nالهاتف: " + phone + "\nملاحظة: " + note
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, content)
         ctx.startActivity(Intent.createChooser(send, "مشاركة الحساب"))
     }
@@ -638,15 +741,15 @@ class MainActivity : FragmentActivity() {
             dirty = false
         }
     }
-    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).animateContentSize(tween(160))) {
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(name, { name = it; dirty = true }, Modifier.width(180.dp).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الاسم", name) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(email, { email = it; dirty = true }, Modifier.width(180.dp).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الإيميل", email) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(password, { password = it; dirty = true }, Modifier.width(180.dp).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { copyValue("كلمة السر", password) }) { Icon(Icons.Default.ContentCopy, null) } } })
+            OutlinedTextField(name, { name = it; dirty = true }, Modifier.width(nameWidth).onFocusChanged { nameFocused = it.isFocused }.padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true, textStyle = MaterialTheme.typography.bodySmall, trailingIcon = { IconButton(onClick = { copyValue("الاسم", name) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(email, { email = it; dirty = true }, Modifier.width(emailWidth).onFocusChanged { emailFocused = it.isFocused }.padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, textStyle = MaterialTheme.typography.bodySmall, trailingIcon = { IconButton(onClick = { copyValue("الإيميل", email) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(password, { password = it; dirty = true }, Modifier.width(passwordWidth).onFocusChanged { passwordFocused = it.isFocused }.padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, textStyle = MaterialTheme.typography.bodySmall, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { copyValue("كلمة السر", password) }) { Icon(Icons.Default.ContentCopy, null) } } })
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(phone, { phone = it; dirty = true }, Modifier.width(180.dp), label = { Text("رقم الهاتف") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("رقم الهاتف", phone) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(note, { note = it; dirty = true }, Modifier.width(180.dp).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("ملاحظة", note) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(phone, { phone = it; dirty = true }, Modifier.width(phoneWidth).onFocusChanged { phoneFocused = it.isFocused }, label = { Text("رقم الهاتف") }, singleLine = true, textStyle = MaterialTheme.typography.bodySmall, trailingIcon = { IconButton(onClick = { copyValue("رقم الهاتف", phone) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(note, { note = it; dirty = true }, Modifier.width(noteWidth).onFocusChanged { noteFocused = it.isFocused }.padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true, textStyle = MaterialTheme.typography.bodySmall, trailingIcon = { IconButton(onClick = { copyValue("ملاحظة", note) }) { Icon(Icons.Default.ContentCopy, null) } })
             IconButton(onClick = shareRow) { Icon(Icons.Default.Share, contentDescription = "مشاركة الحساب", tint = Ink) }
         }
         Divider(color = Line, thickness = 1.dp)
