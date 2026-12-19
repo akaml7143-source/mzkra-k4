@@ -641,6 +641,262 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private fun compressNotebookImage(context: Context, uri: Uri): ByteArray {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        ?: error("تعذرت قراءة الصورة")
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "ملف الصورة غير صالح" }
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1500) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: error("تعذر تحميل الصورة")
+    val longest = maxOf(decoded.width, decoded.height)
+    val scale = minOf(1f, 1500f / longest.toFloat())
+    val scaled = if (scale < 1f) {
+        Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true)
+    } else decoded
+    val whiteBackground = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+    Canvas(whiteBackground).apply {
+        drawColor(Color.WHITE)
+        drawBitmap(scaled, 0f, 0f, null)
+    }
+    return try {
+        ByteArrayOutputStream().use { output ->
+            whiteBackground.compress(Bitmap.CompressFormat.JPEG, 82, output)
+            output.toByteArray()
+        }
+    } finally {
+        whiteBackground.recycle()
+        if (scaled !== decoded) scaled.recycle()
+        decoded.recycle()
+    }
+}
+
+private fun noteDate(timestamp: Long): String =
+    SimpleDateFormat("yyyy/MM/dd  HH:mm", Locale("ar")).format(Date(timestamp))
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun NotebookScreen(dao: VaultDao, back: () -> Unit) {
+    val notes by dao.notes().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var editingNote by remember { mutableStateOf<NotebookNote?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("دفتر الملاحظات", color = Ink) },
+                navigationIcon = { IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, contentDescription = "رجوع", tint = Ink) } }
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { editingNote = null; showEditor = true },
+                containerColor = Ink,
+                contentColor = Paper
+            ) { Icon(Icons.Default.Add, contentDescription = "إضافة ملاحظة") }
+        }
+    ) { padding ->
+        if (notes.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.MenuBook, contentDescription = null, tint = Ink, modifier = Modifier.size(52.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("دفترك الخاص", style = MaterialTheme.typography.titleLarge, color = Ink)
+                Spacer(Modifier.height(6.dp))
+                Text("احفظ أفكارك ومعلوماتك المهمة، وأرفق صورة بكل ملاحظة.", color = Ink, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(12.dp, 12.dp, 12.dp, 88.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(notes, key = { it.id }) { note ->
+                    Card(
+                        onClick = { editingNote = note; showEditor = true },
+                        modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
+                        colors = CardDefaults.cardColors(containerColor = Paper),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    note.title.ifBlank { "ملاحظة بدون عنوان" },
+                                    modifier = Modifier.weight(1f),
+                                    color = Ink,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1
+                                )
+                                if (note.imageData != null) {
+                                    Icon(Icons.Default.Image, contentDescription = "تحتوي على صورة", tint = Ink)
+                                }
+                            }
+                            if (note.body.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(note.body, color = Ink, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(noteDate(note.updatedAt), color = Ink.copy(alpha = 0.62f), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        NotebookEditorDialog(
+            initialNote = editingNote,
+            onDismiss = { showEditor = false },
+            onSave = { note ->
+                showEditor = false
+                scope.launch(Dispatchers.IO) {
+                    if (note.id == 0L) dao.addNote(note) else dao.updateNote(note)
+                }
+            },
+            onDelete = { note ->
+                showEditor = false
+                scope.launch(Dispatchers.IO) { dao.deleteNote(note) }
+            }
+        )
+    }
+}
+
+@Composable private fun NotebookEditorDialog(
+    initialNote: NotebookNote?,
+    onDismiss: () -> Unit,
+    onSave: (NotebookNote) -> Unit,
+    onDelete: (NotebookNote) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var title by remember(initialNote?.id) { mutableStateOf(initialNote?.title ?: "") }
+    var body by remember(initialNote?.id) { mutableStateOf(initialNote?.body ?: "") }
+    var imageData by remember(initialNote?.id) { mutableStateOf(initialNote?.imageData) }
+    var imageError by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    imageData = withContext(Dispatchers.IO) { compressNotebookImage(context, uri) }
+                    imageError = ""
+                } catch (error: Exception) {
+                    imageError = "تعذر إضافة الصورة: " + (error.message ?: "خطأ غير معروف")
+                }
+            }
+        }
+    }
+
+    val previewBitmap = remember(imageData) {
+        imageData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialNote == null) "ملاحظة جديدة" else "تعديل الملاحظة") },
+        text = {
+            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("عنوان الملاحظة") },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(9.dp))
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { body = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("اكتب ملاحظتك هنا") },
+                    minLines = 5,
+                    maxLines = 10
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { imagePicker.launch("image/*") }) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (imageData == null) "إضافة صورة" else "تغيير الصورة")
+                    }
+                    if (imageData != null) {
+                        TextButton(onClick = { imageData = null }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                            Text("إزالة")
+                        }
+                    }
+                }
+                if (previewBitmap != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = "الصورة المرفقة بالملاحظة",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+                if (imageError.isNotBlank()) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(imageError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (initialNote != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("آخر تحديث: " + noteDate(initialNote.updatedAt), color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = title.isNotBlank() || body.isNotBlank() || imageData != null,
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    onSave(
+                        NotebookNote(
+                            id = initialNote?.id ?: 0L,
+                            title = title.trim(),
+                            body = body.trim(),
+                            imageData = imageData,
+                            createdAt = initialNote?.createdAt ?: now,
+                            updatedAt = now
+                        )
+                    )
+                }
+            ) { Text("حفظ الملاحظة") }
+        },
+        dismissButton = {
+            Row {
+                if (initialNote != null) {
+                    TextButton(onClick = { confirmDelete = true }) { Text("حذف") }
+                }
+                TextButton(onClick = onDismiss) { Text("إلغاء") }
+            }
+        }
+    )
+
+    if (confirmDelete && initialNote != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("حذف الملاحظة؟") },
+            text = { Text("سيتم حذف هذه الملاحظة والصورة المرفقة بها نهائياً.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete(initialNote) }) { Text("حذف الملاحظة") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("إلغاء") } }
+        )
+    }
+}
+
 @Composable private fun appIcon(title: String, locked: Boolean): androidx.compose.ui.graphics.vector.ImageVector {
     if (locked) return Icons.Default.Lock
     return when (title.lowercase()) {
@@ -762,7 +1018,7 @@ class MainActivity : FragmentActivity() {
     var backupPin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
-    var pendingRestore by remember { mutableStateOf<Pair<List<AppEntry>, List<AccountEntry>>?>(null) }
+    var pendingRestore by remember { mutableStateOf<Triple<List<AppEntry>, List<AccountEntry>, List<NotebookNote>>?>(null) }
     val scope = rememberCoroutineScope()
 
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -772,6 +1028,7 @@ class MainActivity : FragmentActivity() {
             try {
                 val allApps = withContext(Dispatchers.IO) { dao.allApps() }
                 val allAccounts = withContext(Dispatchers.IO) { dao.allAccounts() }
+                val allNotes = withContext(Dispatchers.IO) { dao.allNotes() }
                 val encrypted = withContext(Dispatchers.Default) {
                 val obj = JSONObject()
                 obj.put("format", "hesabati-backup-v1")
@@ -791,6 +1048,17 @@ class MainActivity : FragmentActivity() {
                             .put("name", account.name).put("email", account.email)
                             .put("password", account.password).put("phone", account.phone)
                             .put("note", account.note))
+                    }
+                })
+                obj.put("notes", JSONArray().apply {
+                    allNotes.forEach { note ->
+                        put(JSONObject()
+                            .put("id", note.id)
+                            .put("title", note.title)
+                            .put("body", note.body)
+                            .put("imageData", note.imageData?.let { VaultSecurity.b64(it) } ?: JSONObject.NULL)
+                            .put("createdAt", note.createdAt)
+                            .put("updatedAt", note.updatedAt))
                     }
                 })
                     VaultSecurity.encryptBackup(backupPin, obj.toString().toByteArray(Charsets.UTF_8))
@@ -855,7 +1123,19 @@ class MainActivity : FragmentActivity() {
                 require(restoredAccounts.all { account -> restoredApps.any { it.id == account.appId } }) {
                     "النسخة تحتوي على حسابات مرتبطة بأقسام غير موجودة"
                 }
-                restoredApps to restoredAccounts
+                val noteArray = obj.optJSONArray("notes")
+                val restoredNotes = if (noteArray == null) emptyList() else (0 until noteArray.length()).map { index ->
+                    val item = noteArray.getJSONObject(index)
+                    NotebookNote(
+                        id = item.getLong("id"),
+                        title = item.optString("title"),
+                        body = item.optString("body"),
+                        imageData = if (item.isNull("imageData")) null else VaultSecurity.un64(item.getString("imageData")),
+                        createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                }
+                restoredApps to restoredAccounts to restoredNotes
 
                 }
                 pendingRestore = restoredData
@@ -960,12 +1240,14 @@ class MainActivity : FragmentActivity() {
                                 db.withTransaction {
                                     dao.clearAccounts()
                                     dao.clearApps()
+                                    dao.clearNotes()
                                     dao.restoreApps(restoreCandidate.first)
                                     dao.restoreAccounts(restoreCandidate.second)
+                                    dao.restoreNotes(restoreCandidate.third)
                                 }
                             }
                             pendingRestore = null
-                            report("تمت استعادة الأقسام والحسابات بنجاح.")
+                            report("تمت استعادة الأقسام والحسابات ودفتر الملاحظات بنجاح.")
                         } catch (e: Exception) {
                             pendingRestore = null
                             report("تعذرت الاستعادة: ${e.message ?: "خطأ أثناء حفظ البيانات"}")
