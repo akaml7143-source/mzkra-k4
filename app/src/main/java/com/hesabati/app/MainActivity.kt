@@ -65,6 +65,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -573,7 +575,7 @@ class MainActivity : FragmentActivity() {
                         Text(if (target.locked) "أدخل رمز هذا القسم." else "أنشئ رمزاً خاصاً لهذا القسم (6 أرقام على الأقل).")
                         OutlinedTextField(
                             appPinText,
-                            { value -> if (value.length <= 12 && value.all(Char::isDigit)) { appPinText = value; appPinMessage = "" } },
+                            { value -> if (value.length <= 12 && value.all(Char::isDigit)) { appPinText = normalizeArabicDigits(value); appPinMessage = "" } },
                             label = { Text("رمز القسم") },
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -1022,6 +1024,7 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
         )
     }
 
+    val canSave = title.isNotBlank() || body.isNotBlank() || imageData != null
     val textExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
@@ -1060,7 +1063,6 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
             }
         }
     }
-
     val imagePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri ->
@@ -1075,124 +1077,170 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
             }
         }
     }
-
     val previewBitmap = remember(imageData) {
         imageData?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initialNote == null) "ملاحظة جديدة" else "تعديل الملاحظة") },
-        text = {
-            Column(Modifier.heightIn(max = 580.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("عنوان الملاحظة") },
-                    singleLine = true
-                )
-                Spacer(Modifier.height(8.dp))
-                Text("تصنيف الملاحظة", color = Ink, style = MaterialTheme.typography.labelLarge)
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    NotebookCategories.forEach { value ->
-                        FilterChip(
-                            selected = category == value,
-                            onClick = { category = value },
-                            label = { Text(value) }
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = androidx.compose.ui.graphics.Color(0xFFFFFEF8),
+            shape = androidx.compose.ui.graphics.RectangleShape
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                    val ruleGap = 34.dp.toPx()
+                    var lineY = 72.dp.toPx()
+                    while (lineY < size.height) {
+                        drawLine(
+                            color = androidx.compose.ui.graphics.Color(0xFFDCE7F1),
+                            start = androidx.compose.ui.geometry.Offset(0f, lineY),
+                            end = androidx.compose.ui.geometry.Offset(size.width, lineY),
+                            strokeWidth = 1.dp.toPx()
                         )
+                        lineY += ruleGap
                     }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("تثبيت الملاحظة في أعلى الدفتر", Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = isPinned, onCheckedChange = { isPinned = it })
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { body = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("اكتب ملاحظتك هنا") },
-                    minLines = 5,
-                    maxLines = 10
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { imagePicker.launch("image/*") }) {
-                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (imageData == null) "إضافة صورة" else "تغيير الصورة")
-                    }
-                    if (imageData != null) {
-                        TextButton(onClick = { imageData = null }) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                            Text("إزالة")
-                        }
-                    }
-                }
-                if (previewBitmap != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Image(
-                        bitmap = previewBitmap,
-                        contentDescription = "الصورة المرفقة بالملاحظة",
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 210.dp),
-                        contentScale = ContentScale.Fit
+                    val marginX = size.width - 43.dp.toPx()
+                    drawLine(
+                        color = androidx.compose.ui.graphics.Color(0xFFE6A6A6),
+                        start = androidx.compose.ui.geometry.Offset(marginX, 0f),
+                        end = androidx.compose.ui.geometry.Offset(marginX, size.height),
+                        strokeWidth = 1.2.dp.toPx()
                     )
                 }
-                if (imageError.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text(imageError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                if (exportError.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text(exportError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                if (initialNote != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("آخر تحديث: " + noteDate(initialNote.updatedAt), color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
-                }
-                if (initialNote != null || title.isNotBlank() || body.isNotBlank() || imageData != null) {
-                    Divider(Modifier.padding(vertical = 8.dp), color = Line)
-                    Text("تصدير الملاحظة", style = MaterialTheme.typography.labelLarge, color = Ink)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            onClick = { textExportLauncher.launch(safeDocumentName(title, ".txt")) }
-                        ) {
-                            Icon(Icons.Default.TextSnippet, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("كنص")
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "العودة إلى الدفتر", tint = Ink)
                         }
-                        OutlinedButton(
+                        Text(
+                            if (initialNote == null) "ملاحظة جديدة" else "تعديل الملاحظة",
                             modifier = Modifier.weight(1f),
-                            onClick = { pdfExportLauncher.launch(safeDocumentName(title, ".pdf")) }
+                            color = Ink,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1
+                        )
+                        if (initialNote != null) {
+                            IconButton(onClick = { confirmDelete = true }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "حذف الملاحظة", tint = Ink)
+                            }
+                        }
+                        IconButton(
+                            onClick = { if (canSave) textExportLauncher.launch(safeDocumentName(title, ".txt")) },
+                            enabled = canSave
                         ) {
-                            Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("PDF مع الصورة")
+                            Icon(Icons.Default.TextSnippet, contentDescription = "تصدير الملاحظة كنص", tint = Ink)
+                        }
+                        IconButton(
+                            onClick = { if (canSave) pdfExportLauncher.launch(safeDocumentName(title, ".pdf")) },
+                            enabled = canSave
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = "تصدير PDF", tint = Ink)
+                        }
+                        IconButton(onClick = { if (canSave) onSave(currentNote()) }, enabled = canSave) {
+                            Icon(Icons.Default.Save, contentDescription = "حفظ الملاحظة", tint = Ink)
+                        }
+                    }
+                    Divider(color = Line)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 58.dp, top = 18.dp, bottom = 26.dp)
+                    ) {
+                        Text("دفتر الملاحظات", color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("عنوان الملاحظة") },
+                            singleLine = true
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text("التصنيف", color = Ink, style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            NotebookCategories.forEach { value ->
+                                FilterChip(
+                                    selected = category == value,
+                                    onClick = { category = value },
+                                    label = { Text(value) }
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("تثبيت الملاحظة في أعلى الدفتر", Modifier.weight(1f), color = Ink, style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = isPinned, onCheckedChange = { isPinned = it })
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = body,
+                            onValueChange = { body = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("اكتب ملاحظتك هنا") },
+                            minLines = 14,
+                            maxLines = 32
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { imagePicker.launch("image/*") }) {
+                                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (imageData == null) "إضافة صورة" else "تغيير الصورة")
+                            }
+                            if (imageData != null) {
+                                TextButton(onClick = { imageData = null }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                                    Text("إزالة الصورة")
+                                }
+                            }
+                        }
+                        if (previewBitmap != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Image(
+                                bitmap = previewBitmap,
+                                contentDescription = "الصورة المرفقة بالملاحظة",
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 230.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                        if (imageError.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Text(imageError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (exportError.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Text(exportError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (initialNote != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("آخر تحديث: " + noteDate(initialNote.updatedAt), color = Ink.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = { if (canSave) onSave(currentNote()) },
+                            enabled = canSave,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper)
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null)
+                            Spacer(Modifier.width(7.dp))
+                            Text("حفظ الملاحظة")
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank() || body.isNotBlank() || imageData != null,
-                onClick = { onSave(currentNote()) }
-            ) { Text("حفظ الملاحظة") }
-        },
-        dismissButton = {
-            Row {
-                if (initialNote != null) {
-                    TextButton(onClick = { confirmDelete = true }) { Text("حذف") }
-                }
-                TextButton(onClick = onDismiss) { Text("إلغاء") }
-            }
         }
-    )
+    }
 
     if (confirmDelete && initialNote != null) {
         AlertDialog(
@@ -1224,11 +1272,21 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
     }
 }
 
+private fun normalizeArabicDigits(value: String): String = value.map { ch ->
+    when (ch) {
+        '٠' -> '0'; '١' -> '1'; '٢' -> '2'; '٣' -> '3'; '٤' -> '4'
+        '٥' -> '5'; '٦' -> '6'; '٧' -> '7'; '٨' -> '8'; '٩' -> '9'
+        '۰' -> '0'; '۱' -> '1'; '۲' -> '2'; '۳' -> '3'; '۴' -> '4'
+        '۵' -> '5'; '۶' -> '6'; '۷' -> '7'; '۸' -> '8'; '۹' -> '9'
+        else -> ch
+    }
+}.joinToString("")
+
 @Composable private fun PinScreen(setup: Boolean, pin: String, onPin: (String)->Unit, message: String, submit: ()->Unit, showBiometric: Boolean, biometric: ()->Unit) {
     Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Default.Lock, null, Modifier.size(54.dp), tint = Ink)
         Spacer(Modifier.height(18.dp)); Text(if (setup) "إنشاء رمز الدخول" else "أدخل رمز الدخول", style = MaterialTheme.typography.headlineSmall, color = Ink)
-        OutlinedTextField(pin, { if (it.length <= 12 && it.all(Char::isDigit)) onPin(it) }, label = { Text("رمز PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation())
+        OutlinedTextField(pin, { if (normalizeArabicDigits(it).length <= 12 && it.all(Char::isDigit)) onPin(normalizeArabicDigits(it)) }, label = { Text("رمز الدخول") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), visualTransformation = PasswordVisualTransformation())
         if (message.isNotBlank()) Text(message, color = Ink)
         Button(onClick = submit, colors = ButtonDefaults.buttonColors(containerColor = Ink), modifier = Modifier.fillMaxWidth()) { Text(if (setup) "حفظ الرمز" else "فتح التطبيق") }
         if (!setup && showBiometric) TextButton(onClick = biometric) { Icon(Icons.Default.Fingerprint, null); Text(" فتح بالبصمة") }
@@ -1495,7 +1553,7 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
                 Divider(color = Line)
                 Text("تغيير رمز التطبيق", style = MaterialTheme.typography.titleMedium, color = Ink)
                 OutlinedTextField(currentPin, { currentPin = it }, label = { Text("الرمز الحالي") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
-                OutlinedTextField(newPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) newPin = value }, label = { Text("الرمز الجديد (6 أرقام على الأقل)") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
+                OutlinedTextField(newPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) newPin = normalizeArabicDigits(value) }, label = { Text("الرمز الجديد (6 أرقام على الأقل)") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true)
                 Button(onClick = {
                     if (!VaultSecurity.verify(context, currentPin)) report("الرمز الحالي غير صحيح")
                     else if (newPin.length < 6) report("الرمز الجديد يجب أن يتكون من 6 أرقام على الأقل")
@@ -1509,8 +1567,8 @@ private fun createNotebookPdf(note: NotebookNote): ByteArray {
                 Divider(color = Line)
                 Text("النسخ الاحتياطي والاستعادة", style = MaterialTheme.typography.titleMedium, color = Ink)
                 OutlinedTextField(
-                    backupPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) backupPin = value },
-                    label = { Text("رمز PIN الذي يحمي ملف النسخة") },
+                    backupPin, { value -> if (value.length <= 12 && value.all(Char::isDigit)) backupPin = normalizeArabicDigits(value) },
+                    label = { Text("رمز الدخول الذي يحمي ملف النسخة") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true
