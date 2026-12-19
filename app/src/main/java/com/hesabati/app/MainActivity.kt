@@ -283,8 +283,11 @@ class MainActivity : FragmentActivity() {
                 Spacer(Modifier.height(14.dp))
                 if (query.isNotBlank()) {
                     var results by remember { mutableStateOf(emptyList<AccountEntry>()) }
-                    LaunchedEffect(query) {
-                        results = withContext(Dispatchers.IO) { dao.search(query.trim()) }
+                    LaunchedEffect(query, apps) {
+                        val allMatches = withContext(Dispatchers.IO) { dao.search(query.trim()) }
+                        results = allMatches.filter { account ->
+                            apps.firstOrNull { it.id == account.appId }?.locked != true
+                        }
                     }
                     LazyColumn {
                         items(results, key = { it.id }) { account ->
@@ -472,7 +475,11 @@ class MainActivity : FragmentActivity() {
     var shareText by remember { mutableStateOf("") }
     Scaffold(topBar = { TopAppBar(title = { Text(app.title, color = Ink) }, navigationIcon = { IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, null, tint = Ink) } }, actions = { IconButton(onClick = { shareText = rows.joinToString("\n") { "الاسم: ${it.name}\nالإيميل: ${it.email}\nكلمة السر: ${it.password}\nالهاتف: ${it.phone}\nملاحظة: ${it.note}" } }) { Icon(Icons.Default.Share, null, tint = Ink) } }) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).padding(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("الاسم / الهاتف", color = Ink); Text("الإيميل", color = Ink); Text("كلمة السر", color = Ink) }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                Text("الاسم / الهاتف", color = Ink, modifier = Modifier.width(180.dp))
+                Text("الإيميل", color = Ink, modifier = Modifier.width(180.dp))
+                Text("كلمة السر", color = Ink, modifier = Modifier.width(180.dp))
+            }
             Divider(color = Line)
             LazyColumn {
                 items(rows, key = { it.id }) { row -> AccountRow(row) { updated -> scope.launch(Dispatchers.IO) { dao.save(updated) } } }
