@@ -631,6 +631,7 @@ class MainActivity : FragmentActivity() {
             try {
                 val allApps = withContext(Dispatchers.IO) { dao.allApps() }
                 val allAccounts = withContext(Dispatchers.IO) { dao.allAccounts() }
+                val encrypted = withContext(Dispatchers.Default) {
                 val obj = JSONObject()
                 obj.put("format", "hesabati-backup-v1")
                 obj.put("apps", JSONArray().apply {
@@ -651,7 +652,8 @@ class MainActivity : FragmentActivity() {
                             .put("note", account.note))
                     }
                 })
-                val encrypted = VaultSecurity.encryptBackup(backupPin, obj.toString().toByteArray(Charsets.UTF_8))
+                    VaultSecurity.encryptBackup(backupPin, obj.toString().toByteArray(Charsets.UTF_8))
+                }
                 withContext(Dispatchers.IO) {
                     val output = context.contentResolver.openOutputStream(uri) ?: error("تعذر فتح ملف الحفظ")
                     output.use { it.write(encrypted); it.flush() }
@@ -679,6 +681,7 @@ class MainActivity : FragmentActivity() {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("تعذر قراءة ملف النسخة")
                 }
+                val restoredData = withContext(Dispatchers.Default) {
                 val plain = VaultSecurity.decryptBackup(backupPin, bytes)
                 val obj = JSONObject(String(plain, Charsets.UTF_8))
                 require(obj.optString("format") == "hesabati-backup-v1") { "صيغة النسخة غير مدعومة" }
@@ -711,7 +714,12 @@ class MainActivity : FragmentActivity() {
                 require(restoredAccounts.all { account -> restoredApps.any { it.id == account.appId } }) {
                     "النسخة تحتوي على حسابات مرتبطة بأقسام غير موجودة"
                 }
-                pendingRestore = restoredApps to restoredAccounts
+                restoredApps to restoredAccounts
+
+                }
+                val restoredApps = restoredData.first
+                val restoredAccounts = restoredData.second
+
                 report("تم التحقق من النسخة. راجع رسالة التأكيد قبل استبدال بياناتك الحالية.")
             } catch (e: Exception) {
                 report("فشلت الاستعادة: ${e.message ?: "تحقق من رمز النسخة وسلامة الملف"}")
