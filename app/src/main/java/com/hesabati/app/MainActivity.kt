@@ -117,8 +117,8 @@ data class NotebookNote(
     val imageData: ByteArray? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val isPinned: Boolean = false,
-    val category: String = "عام"
+    @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
+    @ColumnInfo(defaultValue = "'عام'") val category: String = "عام"
 )
 
 @Dao interface VaultDao {
