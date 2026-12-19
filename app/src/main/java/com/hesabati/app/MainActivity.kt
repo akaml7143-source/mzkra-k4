@@ -10,6 +10,7 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -161,7 +162,13 @@ private object VaultSecurity {
     fun un64(s: String) = Base64.decode(s, Base64.NO_WRAP)
 }
 
+private object AppLockSignal { val requested = mutableStateOf(false) }
+
 class MainActivity : ComponentActivity() {
+    override fun onStop() {
+        super.onStop()
+        if (VaultSecurity.hasPin(this)) AppLockSignal.requested.value = true
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("vault_settings", MODE_PRIVATE)
@@ -189,6 +196,14 @@ class MainActivity : ComponentActivity() {
     var appPinTarget by remember { mutableStateOf<AppEntry?>(null) }
     var appPinText by remember { mutableStateOf("") }
     var appPinMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(AppLockSignal.requested.value) {
+        if (AppLockSignal.requested.value && VaultSecurity.hasPin(context)) {
+            unlocked = false
+            selected = null
+            AppLockSignal.requested.value = false
+        }
+    }
 
     val apps by dao.apps().collectAsState(initial = emptyList())
     LaunchedEffect(Unit) {
@@ -478,15 +493,27 @@ class MainActivity : ComponentActivity() {
     var visible by remember { mutableStateOf(false) }
     val stableId = remember(row.id, isLast) { if (row.id == 0L) System.nanoTime().coerceAtLeast(1L) else row.id }
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(name, { name = it; onSave(row.copy(id = stableId, name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true)
-            OutlinedTextField(email, { email = it; onSave(row.copy(id = stableId, name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.weight(1f).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { val clip = android.content.ClipData.newPlainText("email", email); (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip) }) { Icon(Icons.Default.ContentCopy, null) } })
-            OutlinedTextField(password, { password = it; onSave(row.copy(id = stableId, name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.weight(1f).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("password", password)) }) { Icon(Icons.Default.ContentCopy, null) } } })
+    val copyValue: (String, String) -> Unit = { label, value ->
+        if (value.isNotBlank()) {
+            val clip = android.content.ClipData.newPlainText(label, value)
+            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
         }
-        Row {
-            OutlinedTextField(phone, { phone = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = it, note = note)) }, Modifier.weight(1f), label = { Text("رقم الهاتف") }, singleLine = true)
-            OutlinedTextField(note, { note = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.weight(1f).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true)
+    }
+    val shareRow = {
+        val content = "الاسم: $name\nالإيميل: $email\nكلمة السر: $password\nالهاتف: $phone\nملاحظة: $note"
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, content)
+        ctx.startActivity(Intent.createChooser(send, "مشاركة الحساب"))
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(name, { name = it; onSave(row.copy(id = stableId, name = it, email = email, password = password, phone = phone, note = note)) }, Modifier.width(180.dp).padding(end = 3.dp), label = { Text("الاسم") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الاسم", name) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(email, { email = it; onSave(row.copy(id = stableId, name = name, email = it, password = password, phone = phone, note = note)) }, Modifier.width(180.dp).padding(horizontal = 3.dp), label = { Text("الإيميل") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("الإيميل", email) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(password, { password = it; onSave(row.copy(id = stableId, name = name, email = email, password = it, phone = phone, note = note)) }, Modifier.width(180.dp).padding(start = 3.dp), label = { Text("كلمة السر") }, singleLine = true, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { Row { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) }; IconButton(onClick = { copyValue("كلمة السر", password) }) { Icon(Icons.Default.ContentCopy, null) } } })
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(phone, { phone = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = it, note = note)) }, Modifier.width(180.dp), label = { Text("رقم الهاتف") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("رقم الهاتف", phone) }) { Icon(Icons.Default.ContentCopy, null) } })
+            OutlinedTextField(note, { note = it; onSave(row.copy(id = stableId, name = name, email = email, password = password, phone = phone, note = it)) }, Modifier.width(180.dp).padding(start = 4.dp), label = { Text("ملاحظة") }, singleLine = true, trailingIcon = { IconButton(onClick = { copyValue("ملاحظة", note) }) { Icon(Icons.Default.ContentCopy, null) } })
+            IconButton(onClick = shareRow) { Icon(Icons.Default.Share, contentDescription = "مشاركة الحساب", tint = Ink) }
         }
         Divider(color = Line, thickness = 1.dp)
     }
