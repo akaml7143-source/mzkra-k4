@@ -593,6 +593,7 @@ class MainActivity : FragmentActivity() {
     var backupPin by remember { mutableStateOf("") }
     var currentPin by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
+    var pendingRestore by remember { mutableStateOf<Pair<List<AppEntry>, List<AccountEntry>>?>(null) }
     val scope = rememberCoroutineScope()
 
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -682,15 +683,8 @@ class MainActivity : FragmentActivity() {
                 require(restoredAccounts.all { account -> restoredApps.any { it.id == account.appId } }) {
                     "النسخة تحتوي على حسابات مرتبطة بأقسام غير موجودة"
                 }
-                withContext(Dispatchers.IO) {
-                    db.withTransaction {
-                        dao.clearAccounts()
-                        dao.clearApps()
-                        dao.restoreApps(restoredApps)
-                        dao.restoreAccounts(restoredAccounts)
-                    }
-                }
-                report("تمت استعادة الأقسام والحسابات بنجاح.")
+                pendingRestore = restoredApps to restoredAccounts
+                report("تم التحقق من النسخة. راجع رسالة التأكيد قبل استبدال بياناتك الحالية.")
             } catch (e: Exception) {
                 report("فشلت الاستعادة: ${e.message ?: "تحقق من رمز النسخة وسلامة الملف"}")
             }
@@ -774,4 +768,37 @@ class MainActivity : FragmentActivity() {
         },
         confirmButton = { TextButton(onClick = close) { Text("إغلاق") } }
     )
+
+    val restoreCandidate = pendingRestore
+    if (restoreCandidate != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text("تأكيد استعادة النسخة") },
+            text = {
+                Text("سيتم استبدال جميع الأقسام والحسابات والملاحظات الموجودة حالياً بمحتويات النسخة الاحتياطية. هل تريد المتابعة؟")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                db.withTransaction {
+                                    dao.clearAccounts()
+                                    dao.clearApps()
+                                    dao.restoreApps(restoreCandidate.first)
+                                    dao.restoreAccounts(restoreCandidate.second)
+                                }
+                            }
+                            pendingRestore = null
+                            report("تمت استعادة الأقسام والحسابات بنجاح.")
+                        } catch (e: Exception) {
+                            pendingRestore = null
+                            report("تعذرت الاستعادة: ${e.message ?: "خطأ أثناء حفظ البيانات"}")
+                        }
+                    }
+                }) { Text("استبدال البيانات واستعادة النسخة") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("إلغاء") } }
+        )
+    }
 }
